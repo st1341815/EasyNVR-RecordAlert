@@ -929,9 +929,11 @@
 
       <div class="row" style="margin-top:12px">
         <button type="button" id="btnS3Test">测试连接</button>
-        <span class="hint" style="margin:0">用当前填的值真写一个探针对象再删掉，不落盘</span>
+        <button class="primary" type="button" id="btnSaveS3">保存对象存储设置</button>
+        <span class="hint" style="margin:0">测试连接用当前填的值真写一个探针对象再删掉，不落盘</span>
       </div>
       <div class="msg" id="s3Msg"></div>
+      <div class="msg" id="s3SaveMsg"></div>
 
       <div class="notes">
         · <b>只存对象存储</b>时本地目录可以留空：备份先拼成临时文件再上传，传完即删。<br>
@@ -1411,7 +1413,10 @@ $('btnS3Test').onclick = async () => {
   } finally { btn.disabled = false; }
 };
 
-$('btnSaveBackup').onclick = async () => {
+/* 备份设置与对象存储同在一个 <form>、一次 save_config 全量提交（后端也只认整份配置）。
+   所以两张卡片各给一个保存按钮、共用同一个函数：填完 S3 不用滚回上面找按钮，
+   也不会因为「以为没保存」而重复改一遍。 */
+async function saveBackupSettings(btn, msgEl){
   const cfg = {
     backup_enabled: $('backup_enabled').checked,
     backup_dir: $('backup_dir').value.trim(),
@@ -1433,18 +1438,21 @@ $('btnSaveBackup').onclick = async () => {
     s3_path_style: $('s3_path_style').checked,
     s3_verify_ssl: $('s3_verify_ssl').checked
   };
-  const btn = $('btnSaveBackup'); btn.disabled = true;
+  btn.disabled = true;
   try {
     const d = await call('save_config', {config: cfg});
     bkDirty = false;
     render(d);
     const w = d.warnings || [];
-    showMsg($('bkSaveMsg'), '已保存。' + (w.length ? '\n注意：\n· ' + w.join('\n· ') : ''),
+    showMsg(msgEl, '已保存。' + (w.length ? '\n注意：\n· ' + w.join('\n· ') : ''),
             w.length ? 'warn' : 'ok');
   } catch (e) {
-    showMsg($('bkSaveMsg'), '保存失败：' + e.message, 'bad');
+    showMsg(msgEl, '保存失败：' + e.message, 'bad');
   } finally { btn.disabled = false; }
-};
+}
+
+$('btnSaveBackup').onclick = function(){ saveBackupSettings(this, $('bkSaveMsg')); };
+$('btnSaveS3').onclick = function(){ saveBackupSettings(this, $('s3SaveMsg')); };
 
 $('btnBackupNow').onclick = async () => {
   const btn = $('btnBackupNow'); btn.disabled = true;

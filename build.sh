@@ -70,7 +70,14 @@ find "$PKG" -name '__pycache__' -type d -prune -exec rm -rf {} + 2>/dev/null || 
 echo "[6/6] 打包"
 mkdir -p dist
 rm -f "$PKG.fpk"
-"$FN" build -d "$PKG"
+# 本机没导入开发者证书（fnpack cert 为空）时 build 会直接失败：
+#   Packing failed. Developer certificate is not configured.
+# 内网自用装的是未签名包，平台允许；要正式分发再 ERM_SIGN=1 bash build.sh。
+if [ "${ERM_SIGN:-0}" = "1" ]; then
+    "$FN" build -d "$PKG"
+else
+    "$FN" build -d "$PKG" --nosign
+fi
 mv -f "$PKG.fpk" dist/
 ls -la "dist/$PKG.fpk"
 sha256sum "dist/$PKG.fpk"

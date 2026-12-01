@@ -99,6 +99,19 @@ DEFAULT_CONFIG = {
     "backup_include_config": True,     # config.json（必留，否则备份没意义，但仍给你关的自由）
     "backup_include_state": False,     # state.json：告警状态与「今天日报发过没」，一般不用备
     "backup_extra_files": [],          # 额外文件，每行一个绝对路径
+    # ---- 对象存储 S3（v1.2.5）----
+    # 备份落点：local=只存本地目录（老行为）｜s3=只存对象存储｜both=两边都存。
+    # 默认 local —— 升级不该悄悄改变现有用户的数据落在哪块盘上。
+    "backup_target": "local",
+    "s3_endpoint": "",                 # 如 http://127.0.0.1:9100（oneoss / MinIO）
+    "s3_region": "us-east-1",          # 自建服务固定这个即可；云 OSS 按厂商填
+    "s3_bucket": "",
+    "s3_prefix": "erm-backup/",        # 对象 key 前缀，留空 = 直接放 bucket 根
+    "s3_access_key": "",
+    "s3_secret_key": "",
+    "s3_path_style": True,             # oneoss/MinIO 必须 path-style；云 OSS 也兼容
+    "s3_verify_ssl": True,             # 只有内网自签证书的 HTTPS 才需要关
+    "s3_keep": 30,                     # 云端保留份数，0 = 不清理
     # 录像文件后缀（EasyNVR 默认 mp4；HLS 模式会有 .ts）
     "video_exts": [".mp4", ".ts", ".mov", ".mkv", ".flv", ".avi", ".m4v", ".mpg", ".mpeg"],
     # 时区：告警时间文案与「昨天」的边界都按它算
@@ -107,6 +120,12 @@ DEFAULT_CONFIG = {
 
 PUSH_CHANNELS = ("dingtalk", "feishu", "wechat", "email")
 PUSH_LABEL = {"dingtalk": "钉钉", "feishu": "飞书", "wechat": "企业微信", "email": "电子邮件"}
+
+# 备份落点（v1.2.5）：本地目录 / 对象存储 / 两边都要。
+# s3 与 both 都要求 s3_endpoint/bucket/ak/sk 齐备，缺一项直接报错而不是静默降级 ——
+# 「以为在备份，其实一直没传上去」比备份失败更危险。
+BACKUP_TARGETS = ("local", "s3", "both")
+BACKUP_TARGET_LABEL = {"local": "仅本地目录", "s3": "仅对象存储", "both": "本地 + 对象存储"}
 
 # 邮件加密方式 → 默认端口（用户只改加密方式时把端口纠正到该协议的标准端口）
 SMTP_SECURITY_PORTS = {"ssl": 465, "starttls": 587, "none": 25}
@@ -424,6 +443,21 @@ def normalize(raw):
         seen.add(p)
         extras.append(p)
     cfg["backup_extra_files"] = extras
+
+    # ---- 对象存储 S3（v1.2.5）----
+    target = str(cfg.get("backup_target") or "local").strip().lower()
+    cfg["backup_target"] = target if target in BACKUP_TARGETS else "local"
+    cfg["s3_endpoint"] = str(cfg.get("s3_endpoint") or "").strip().rstrip("/")
+    cfg["s3_region"] = str(cfg.get("s3_region") or "us-east-1").strip() or "us-east-1"
+    cfg["s3_bucket"] = str(cfg.get("s3_bucket") or "").strip().strip("/")
+    # 前缀统一成「无前导斜杠 + 有尾斜杠」：拼 key 时不会出现 // 或跨到别的目录
+    pre = str(cfg.get("s3_prefix") or "").strip().strip("/")
+    cfg["s3_prefix"] = (pre + "/") if pre else ""
+    cfg["s3_access_key"] = str(cfg.get("s3_access_key") or "").strip()
+    cfg["s3_secret_key"] = str(cfg.get("s3_secret_key") or "").strip()
+    cfg["s3_path_style"] = as_bool(cfg.get("s3_path_style"), True)
+    cfg["s3_verify_ssl"] = as_bool(cfg.get("s3_verify_ssl"), True)
+    cfg["s3_keep"] = as_int(cfg.get("s3_keep"), 30, 0, 999)
     return cfg
 
 

@@ -31,7 +31,7 @@ from urllib.parse import parse_qs, urlparse
 
 APP_NAME = "erm"
 GATEWAY_PREFIX = "/app/" + APP_NAME
-VERSION = "1.2.4"
+VERSION = "1.2.5"
 # 请求体上限：导入备份是唯一的大请求（备份文件正常十几 KB）。
 # 超限在读完之前就拒绝，别把几百 MB 先读进内存再报错。
 MAX_BODY_BYTES = 12 * 1024 * 1024
@@ -131,9 +131,10 @@ def validate(cfg):
         elif not str(cfg.get("%s_webhook" % ch)).startswith("http"):
             errors.append("%s webhook 必须以 http(s):// 开头" % C.PUSH_LABEL.get(ch, ch))
 
-    # ---- 备份（v1.1.0）----
+    # ---- 备份（v1.1.0 / v1.2.5 增加对象存储）----
     bdir = (cfg.get("backup_dir") or "").strip()
-    if cfg.get("backup_enabled") and not bdir:
+    to_local, to_s3 = B.want_local(cfg), B.want_s3(cfg)
+    if cfg.get("backup_enabled") and to_local and not bdir:
         warnings.append("已开启定时备份，但没填备份目录 —— 定时任务不会执行")
     if bdir:
         if not os.path.isabs(bdir):
@@ -145,6 +146,16 @@ def validate(cfg):
     bad_extras = [p for p in (cfg.get("backup_extra_files") or []) if not os.path.isabs(p)]
     if bad_extras:
         warnings.append("额外文件里有非绝对路径，备份时会跳过：%s" % "、".join(bad_extras[:3]))
+
+    # 对象存储：落点选了它却配不全 = error（否则「以为在备份，其实没传上去」）
+    s3_ok, s3_msg = B.s3_ready(cfg)
+    if to_s3 and not s3_ok:
+        errors.append("备份落点含对象存储，但%s" % s3_msg)
+    elif not to_s3 and str(cfg.get("s3_endpoint") or "").strip():
+        warnings.append("填了对象存储地址，但备份落点没选它 —— 不会上传")
+    if to_s3 and s3_ok and str(cfg.get("s3_endpoint")).startswith("https://") \
+            and not cfg.get("s3_verify_ssl", True):
+        warnings.append("对象存储关闭了证书校验 —— 只在内网自签证书时才建议这样")
 
     # ---- 源端服务巡检（v1.2.0 P0）----
     # 启用却没填地址 = 打开了一个永远探不成的开关，用 error 拦住；
@@ -290,6 +301,7 @@ def backup_summary(cfg, st=None):
     """「备份」页与顶栏要的一小份摘要。除列目录数份数外不做别的 IO。"""
     st = st if isinstance(st, dict) else STATE
     ok, msg = B.dir_status(cfg)
+    s3_ok, s3_msg = B.s3_ready(cfg)
     last_ts = st.get("last_backup_ts") or 0
     return {
         "enabled": bool(cfg.get("backup_enabled")),
@@ -306,6 +318,15 @@ def backup_summary(cfg, st=None):
         "last_day": st.get("last_backup_day") or "",
         "last_file": st.get("last_backup_file") or "",
         "last_str": M.fmt_ts(cfg, last_ts) if last_ts else "—",
+        # v1.2.5 对象存储
+        "target": B.target(cfg),
+        "target_label": C.BACKUP_TARGET_LABEL.get(B.target(cfg), "仅本地目录"),
+        "s3_on": B.want_s3(cfg),
+        "s3_ok": s3_ok,
+        "s3_msg": s3_msg,
+        "s3_endpoint": cfg.get("s3_endpoint") or "",
+        "s3_bucket": cfg.get("s3_bucket") or "",
+        "s3_keep": cfg.get("s3_keep"),
     }
 
 
@@ -427,8 +448,28 @@ def handle_action(body, query):
     if act == "backup_list":
         cfg = get_cfg()
         ok, msg = B.dir_status(cfg)
+        s3_ok, s3_msg = B.s3_ready(cfg)
         return {"ok": True, "dir": cfg.get("backup_dir") or "", "dir_ok": ok, "dir_msg": msg,
+                "target": B.target(cfg), "s3_on": B.want_s3(cfg),
+                "s3_ok": s3_ok, "s3_msg": s3_msg,
                 "rows": B.list_backups(cfg, limit=200)}
+
+    if act == "backup_s3_test":
+        # 用「表单里填的 + 已保存的」拼一份临时配置试连，不落盘：
+        # 用户还没点保存就想先验证一下，不该被逼着先把错的存进去。
+        cfg = dict(get_cfg())
+        for k in ("s3_endpoint", "s3_region", "s3_bucket", "s3_prefix",
+                  "s3_access_key", "s3_secret_key"):
+            v = body.get(k)
+            if isinstance(v, str) and v.strip():
+                cfg[k] = v
+        for k in ("s3_path_style", "s3_verify_ssl"):
+            if k in body:
+                cfg[k] = bool(body.get(k))
+        cfg = C.normalize(cfg)
+        if not B.want_s3(cfg):
+            cfg["backup_target"] = "both"     # 只为跑通测试，不改真实配置
+        return {"ok": True, "s3_test": B.s3_test(cfg)}
 
     if act == "backup_restore":
         name = str(body.get("file") or "")

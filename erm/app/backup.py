@@ -21,11 +21,13 @@ import errno
 import json
 import os
 import re
+import tempfile
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
 
 import config as C
+import s3 as S3
 
 PREFIX = "erm-backup-"
 SUFFIX = ".json"
@@ -40,6 +42,10 @@ PEEK_MAX_BYTES = 256 * 1024            # 列表页最多解析这么大的备份
 PROTECTED_ON_RESTORE = (
     "backup_enabled", "backup_dir", "backup_time", "backup_weekdays", "backup_keep",
     "backup_include_config", "backup_include_state", "backup_extra_files",
+    # v1.2.5：对象存储是这台机器的部署选择，恢复旧快照不该把连接参数、
+    # 密钥、落点一并退回旧值 —— 否则会出现「恢复完配置，备份又只写本地了」
+    "backup_target", "s3_endpoint", "s3_region", "s3_bucket", "s3_prefix",
+    "s3_access_key", "s3_secret_key", "s3_path_style", "s3_verify_ssl", "s3_keep",
 )
 
 
@@ -119,6 +125,168 @@ def _tighten(path):
         return False
 
 
+# ------------------------------------------------------------------ 对象存储（S3，v1.2.5）
+
+def target(cfg):
+    t = str((cfg or {}).get("backup_target") or "local").strip().lower()
+    return t if t in C.BACKUP_TARGETS else "local"
+
+
+def want_local(cfg):
+    return target(cfg) in ("local", "both")
+
+
+def want_s3(cfg):
+    return target(cfg) in ("s3", "both")
+
+
+def s3_ready(cfg):
+    """对象存储配置是否齐备。返回 (ok, 说明)。
+
+    缺项一律当错误，不做「悄悄退回本地」——用户以为在往云端备份、
+    其实文件一直只躺在同一块盘上，这种静默降级比直接报错危险得多。
+    """
+    if not want_s3(cfg):
+        return False, "未启用对象存储"
+    miss = []
+    if not str(cfg.get("s3_endpoint") or "").strip():
+        miss.append("服务地址")
+    if not str(cfg.get("s3_bucket") or "").strip():
+        miss.append("Bucket")
+    if not str(cfg.get("s3_access_key") or "").strip():
+        miss.append("Access Key")
+    if not str(cfg.get("s3_secret_key") or "").strip():
+        miss.append("Secret Key")
+    if miss:
+        return False, "缺少：" + "、".join(miss)
+    ep = str(cfg.get("s3_endpoint") or "")
+    if not (ep.startswith("http://") or ep.startswith("https://")):
+        return False, "服务地址要以 http:// 或 https:// 开头"
+    return True, "已配置"
+
+
+def _client(cfg):
+    return S3.S3Client(
+        endpoint=str(cfg.get("s3_endpoint") or ""),
+        access_key=str(cfg.get("s3_access_key") or ""),
+        secret_key=str(cfg.get("s3_secret_key") or ""),
+        region=str(cfg.get("s3_region") or "us-east-1"),
+        path_style=bool(cfg.get("s3_path_style", True)),
+        verify_ssl=bool(cfg.get("s3_verify_ssl", True)),
+    )
+
+
+def _key_of(cfg, name):
+    return str(cfg.get("s3_prefix") or "") + str(name)
+
+
+def _name_of(cfg, key):
+    """从对象 key 还原备份文件名；不是本前缀下的就返回空串。"""
+    pre = str(cfg.get("s3_prefix") or "")
+    if pre and not str(key).startswith(pre):
+        return ""
+    return str(key)[len(pre):]
+
+
+def s3_test(cfg):
+    """连通性自检：head_bucket + 一次写入/读取/删除探针。
+
+    为什么真写一次而不是只 head：head 通过但密钥只有读权限、或 bucket 策略
+    禁止 PutObject 的情况真实存在，只测读会让人以为「配好了」，等到半夜定时
+    备份才发现传不上去。
+    """
+    ok, msg = s3_ready(cfg)
+    if not ok:
+        return {"ok": False, "error": msg}
+    bucket = str(cfg.get("s3_bucket"))
+    try:
+        cli = _client(cfg)
+        cli.head_bucket(bucket)
+    except Exception as e:
+        return {"ok": False, "error": "连接失败：%s" % e}
+
+    probe_key = _key_of(cfg, ".probe-%d.json" % int(time.time()))
+    try:
+        cli.put_object(bucket, probe_key, b'{"probe":true}', content_type="application/json")
+        got = cli.get_object(bucket, probe_key)
+        if got != b'{"probe":true}':
+            return {"ok": False, "error": "写入后读回内容不一致"}
+    except Exception as e:
+        return {"ok": False, "error": "读写测试失败：%s" % e}
+    finally:
+        try:
+            cli.delete_object(bucket, probe_key)
+        except Exception:
+            pass
+    return {"ok": True, "message": "连接正常（%s / %s）" % (cfg.get("s3_endpoint"), bucket)}
+
+
+def _s3_list(cfg):
+    """列出前缀下的备份对象。返回 [{file,size,time_str,...}]，按文件名倒序。"""
+    ok, msg = s3_ready(cfg)
+    if not ok:
+        return []
+    try:
+        cli = _client(cfg)
+        rows = cli.list_all(str(cfg.get("s3_bucket")), str(cfg.get("s3_prefix") or ""))
+    except Exception as e:
+        log_s3_error("列举失败", e)
+        return []
+
+    out = []
+    for r in rows:
+        name = _name_of(cfg, r.get("key") or "")
+        if not NAME_RE.match(name):
+            continue
+        nt = _name_time(name)
+        out.append({
+            "file": name,
+            "size": r.get("size") or 0,
+            "time_str": (nt or now_dt(cfg)).strftime("%Y-%m-%d %H:%M:%S"),
+            "reason": "",
+            "items": [],
+            "version": "",
+            "readable": True,
+            "source": "s3",
+        })
+    out.sort(key=lambda x: x["file"], reverse=True)
+    return out
+
+
+def log_s3_error(what, exc):
+    """对象存储的错不该把整个页面打挂，但要留下痕迹。"""
+    try:
+        print("[backup] 对象存储%s：%s" % (what, exc))
+    except Exception:
+        pass
+
+
+def _s3_prune(cfg, cli=None, exclude=""):
+    """云端只留最近 N 份（s3_keep）。返回被删掉的 key 列表。"""
+    try:
+        keep = int(cfg.get("s3_keep") or 0)
+    except Exception:
+        return []
+    if keep <= 0:
+        return []
+    cli = cli or _client(cfg)
+    bucket = str(cfg.get("s3_bucket"))
+    prefix = str(cfg.get("s3_prefix") or "")
+    rows = [r for r in cli.list_all(bucket, prefix) if NAME_RE.match(_name_of(cfg, r.get("key") or ""))]
+    rows.sort(key=lambda r: r.get("key") or "", reverse=True)
+    removed = []
+    for r in rows[keep:]:
+        key = r.get("key") or ""
+        if key and _name_of(cfg, key) == exclude:
+            continue
+        try:
+            cli.delete_object(bucket, key)
+            removed.append(key)
+        except Exception as e:
+            log_s3_error("清理失败 %s" % key, e)
+    return removed
+
+
 # ------------------------------------------------------------------ 采集
 
 def _read_json(path):
@@ -169,11 +337,34 @@ def _collect_extra(cfg):
 # ------------------------------------------------------------------ 备份
 
 def run_backup(cfg, state=None, reason="manual", version="", now=None):
-    """写一份备份。reason: manual / scheduled / pre-restore。"""
-    ok, detail = dir_status(cfg, create=True)
-    if not ok:
-        return {"ok": False, "error": detail}
-    d = Path(detail)
+    """写一份备份。reason: manual / scheduled / pre-restore。
+
+    v1.2.5 起落点可选（backup_target）：
+      local —— 只写本地目录（老行为，默认）
+      s3    —— 只传对象存储；本地目录退化成临时暂存，传完即删
+      both  —— 两边都写
+
+    both 模式下云端失败仍返回 ok=True，原因写进 warnings：本地那份是完好的，
+    不该因为一次网络抖动就让用户以为整次备份白做；但 s3 模式失败就是真失败，
+    必须返回 ok=False —— 「以为在备份，其实没传上去」是最坏的结果。
+    """
+    to_local, to_s3 = want_local(cfg), want_s3(cfg)
+
+    if to_s3:
+        ready, why = s3_ready(cfg)
+        if not ready:
+            return {"ok": False, "error": "对象存储未配置好：%s" % why}
+
+    staging = None
+    if to_local:
+        ok, detail = dir_status(cfg, create=True)
+        if not ok:
+            return {"ok": False, "error": detail}
+        d = Path(detail)
+    else:
+        # 只上云：本地目录只是拼 JSON 用的暂存区，不占用户的盘
+        staging = tempfile.mkdtemp(prefix="erm-backup-")
+        d = Path(staging)
 
     now = now or now_dt(cfg)
     files = {}
@@ -207,7 +398,7 @@ def run_backup(cfg, state=None, reason="manual", version="", now=None):
     stamp = now.strftime("%Y%m%d-%H%M%S")
     name = PREFIX + stamp + SUFFIX
     n = 2
-    while (d / name).exists():                 # 同一秒连点两下也不覆盖
+    while _name_taken(cfg, d, name):           # 同一秒连点两下也不覆盖
         name = "%s%s-%d%s" % (PREFIX, stamp, n, SUFFIX)
         n += 1
     path = d / name
@@ -228,7 +419,25 @@ def run_backup(cfg, state=None, reason="manual", version="", now=None):
     # 备份里含 webhook / 加签密钥 / SMTP 授权码，别让同机其他账号读到
     _tighten(path)
 
-    removed = prune(cfg, exclude=name)
+    s3_res = None
+    if to_s3:
+        try:
+            cli = _client(cfg)
+            key = _key_of(cfg, name)
+            cli.put_object(str(cfg.get("s3_bucket")), key,
+                           text.encode("utf-8"), content_type="application/json")
+            s3_res = {"ok": True, "bucket": str(cfg.get("s3_bucket")), "key": key,
+                      "removed": _s3_prune(cfg, cli, exclude=name)}
+        except Exception as e:
+            s3_res = {"ok": False, "error": str(e)}
+            if not to_local:
+                _drop_staging(staging)
+                return {"ok": False, "error": "上传对象存储失败：%s" % e}
+            warns.append("上传对象存储失败：%s" % e)
+
+    removed = prune(cfg, exclude=name) if to_local else []
+    if staging:
+        _drop_staging(staging)
     if isinstance(state, dict):
         state["last_backup_day"] = today_str(cfg, now)
         state["last_backup_ts"] = int(now.timestamp())
@@ -236,14 +445,49 @@ def run_backup(cfg, state=None, reason="manual", version="", now=None):
     return {
         "ok": True,
         "file": name,
-        "path": str(path),
+        "path": str(path) if to_local else "",
         "size": len(text.encode("utf-8")),
         "items": items,
         "removed": removed,
         "warnings": warns,
         "created_at": doc["created_at"],
         "reason": reason,
+        "target": target(cfg),
+        "s3": s3_res,
     }
+
+
+def _name_taken(cfg, d, name):
+    """这个文件名是否已被占用（本地或云端任一存在即算占用）。
+
+    只查本地会漏掉一种情况：本地那份被删了、云端还留着同名对象。
+    此时再生成一份同名备份（典型场景是「删了本地 → 同一秒从云端恢复」触发的
+    pre-restore 快照），列表里就会出现两条同名记录、内容还不一样，
+    删起来也会互相打架。多一次 HEAD 换掉这个坑，值。
+    """
+    try:
+        if (d / name).exists():
+            return True
+    except Exception:
+        pass
+    if want_s3(cfg) and s3_ready(cfg)[0]:
+        try:
+            _client(cfg).head_object(str(cfg.get("s3_bucket")), _key_of(cfg, name))
+            return True
+        except Exception:
+            return False
+    return False
+
+
+def _drop_staging(staging):
+    """删掉只上云模式下的临时目录；删不掉也不该让备份失败。"""
+    if not staging:
+        return
+    try:
+        import shutil
+        shutil.rmtree(staging, ignore_errors=True)
+    except Exception:
+        pass
 
 
 def _peek(path):
@@ -277,7 +521,7 @@ def _name_time(name):
         return None
 
 
-def list_backups(cfg, limit=100):
+def _list_local(cfg, limit=100):
     d = dir_of(cfg)
     if d is None or not d.is_dir():
         return []
@@ -303,20 +547,88 @@ def list_backups(cfg, limit=100):
             "items": meta.get("items") or [],
             "version": meta.get("version") or "",
             "readable": bool(meta),
+            "source": "local",
         })
     return out
 
 
+def _merge_s3(cfg, local_rows):
+    """本地清单与云端清单按文件名合并。
+
+    source 字段：local=只在本地｜s3=只在云端（本地被删/换机后拉回用）｜both=两边都有。
+    云端条目的 reason/items 是空的 —— 每份都拉下来解析一遍太贵，
+    要细节点「恢复」或「导出」时再按需取。
+    """
+    by = {r["file"]: r for r in local_rows}
+    for r in _s3_list(cfg):
+        hit = by.get(r["file"])
+        if hit is None:
+            by[r["file"]] = r
+        else:
+            hit["source"] = "both"
+            hit["readable"] = True
+    return list(by.values())
+
+
+def list_backups(cfg, limit=100):
+    rows = _list_local(cfg, limit)
+    if want_s3(cfg):
+        rows = _merge_s3(cfg, rows)
+    rows.sort(key=lambda r: r["file"], reverse=True)
+    return rows[:max(1, int(limit))]
+
+
 def count_backups(cfg):
-    """只数份数，不解析内容 —— status 每 15 秒调一次，不必每次都把几十份备份读一遍。"""
+    """只数份数，不解析内容 —— status 每 15 秒调一次，不必每次都把几十份备份读一遍。
+
+    云端计数走 60 秒缓存：每次列举都是一次真实网络请求，状态页 15 秒刷一次
+    会把对象存储打成筛子，而备份份数本来也不可能 15 秒变一次。
+    """
+    d = dir_of(cfg)
+    local = 0
+    if d is not None and d.is_dir():
+        try:
+            local = sum(1 for p in d.glob(PREFIX + "*" + SUFFIX)
+                        if NAME_RE.match(p.name) and p.is_file())
+        except Exception:
+            local = 0
+    if not want_s3(cfg):
+        return local
+    return _count_merged(cfg, local)
+
+
+_COUNT_CACHE = {"ts": 0.0, "n": 0, "sig": ""}
+
+
+def _count_merged(cfg, local):
+    sig = "%s|%s|%s" % (cfg.get("s3_endpoint"), cfg.get("s3_bucket"), cfg.get("s3_prefix"))
+    now = time.time()
+    c = _COUNT_CACHE
+    if c["sig"] == sig and now - c["ts"] < 60:
+        return c["n"]
+    try:
+        cli = _client(cfg)
+        keys = {_name_of(cfg, r.get("key") or "")
+                for r in cli.list_all(str(cfg.get("s3_bucket")), str(cfg.get("s3_prefix") or ""))}
+        keys = {k for k in keys if NAME_RE.match(k)}
+        # 并集：本地有的云端不一定有（both 之前的历史份），反之亦然
+        n = len(keys | _local_names(cfg))
+    except Exception as e:
+        log_s3_error("计数失败", e)
+        return c["n"] if c["sig"] == sig else local
+    _COUNT_CACHE.update({"ts": now, "n": n, "sig": sig})
+    return n
+
+
+def _local_names(cfg):
     d = dir_of(cfg)
     if d is None or not d.is_dir():
-        return 0
+        return set()
     try:
-        return sum(1 for p in d.glob(PREFIX + "*" + SUFFIX)
-                   if NAME_RE.match(p.name) and p.is_file())
+        return {p.name for p in d.glob(PREFIX + "*" + SUFFIX)
+                if NAME_RE.match(p.name) and p.is_file()}
     except Exception:
-        return 0
+        return set()
 
 
 def prune(cfg, keep=None, exclude=""):
@@ -388,7 +700,7 @@ def import_file(cfg, name, text, version=""):
     stamp = (stamp_dt or now_dt(cfg)).strftime("%Y%m%d-%H%M%S")
     base = PREFIX + stamp + SUFFIX
     fname, k = base, 2
-    while (d / fname).exists():
+    while _name_taken(cfg, d, fname):
         fname = "%s%s-%d%s" % (PREFIX, stamp, k, SUFFIX)
         k += 1
     path = d / fname
@@ -429,18 +741,46 @@ def import_file(cfg, name, text, version=""):
 
 # ------------------------------------------------------------------ 恢复 / 删除
 
-def restore(cfg, name, state=None, version=""):
+def _load_text(cfg, name):
+    """按文件名取一份备份原文：本地优先，本地没有就从对象存储拉。
+
+    换机重装后本地目录是空的，但云端还有历史份 —— 这正是加对象存储的意义，
+    所以恢复/导出都不能只认本地文件。
+    """
     ok, detail = dir_status(cfg, create=False)
-    if not ok:
-        return {"ok": False, "error": detail}
+    if ok:
+        p = Path(detail) / name
+        if p.is_file():
+            try:
+                return p.read_text(encoding="utf-8"), "local"
+            except Exception as e:
+                raise ValueError("备份文件读不出来：%s" % e)
+    if want_s3(cfg):
+        ready, why = s3_ready(cfg)
+        if not ready:
+            raise ValueError("本地没有这份备份，且对象存储未配置好：%s" % why)
+        try:
+            raw = _client(cfg).get_object(str(cfg.get("s3_bucket")), _key_of(cfg, name))
+            return raw.decode("utf-8"), "s3"
+        except S3.S3Error as e:
+            if e.code in ("NoSuchKey", "NoSuchBucket") or e.status == 404:
+                raise ValueError("备份不存在：%s（本地和对象存储都没有）" % name)
+            raise ValueError("从对象存储读取失败：%s" % e)
+        except Exception as e:
+            raise ValueError("从对象存储读取失败：%s" % e)
+    raise ValueError("备份不存在：%s" % name)
+
+
+def restore(cfg, name, state=None, version=""):
     name = str(name or "").strip()
     if not NAME_RE.match(name):
         return {"ok": False, "error": "备份文件名不合法"}
-    p = Path(detail) / name
-    if not p.is_file():
-        return {"ok": False, "error": "备份不存在：%s" % name}
     try:
-        doc = json.loads(p.read_text(encoding="utf-8"))
+        text, from_where = _load_text(cfg, name)
+    except ValueError as e:
+        return {"ok": False, "error": str(e)}
+    try:
+        doc = json.loads(text)
     except Exception as e:
         return {"ok": False, "error": "备份文件读不出来：%s" % e}
 
@@ -485,24 +825,47 @@ def restore(cfg, name, state=None, version=""):
         "extra_files": [e.get("path") for e in (doc.get("extra") or [])],
         "config": new_cfg,
         "created_at": doc.get("created_at") or "",
+        "source": from_where,
     }
 
 
 def remove(cfg, name):
-    ok, detail = dir_status(cfg, create=False)
-    if not ok:
-        return {"ok": False, "error": detail}
+    """删一份备份。本地有删本地，云端有删云端，两边都删干净才算删完。
+
+    为什么两边都删：用户点「删除」的意思是这份备份别再留着，不是「先删本地那份」。
+    留在云端的份会在列表里继续出现（source=s3），看起来像删不掉。
+    """
     name = str(name or "").strip()
     if not NAME_RE.match(name):
         return {"ok": False, "error": "备份文件名不合法"}
-    p = Path(detail) / name
-    if not p.is_file():
+    hit = []
+
+    ok, detail = dir_status(cfg, create=False)
+    if ok:
+        p = Path(detail) / name
+        if p.is_file():
+            try:
+                p.unlink()
+                hit.append("local")
+            except Exception as e:
+                return {"ok": False, "error": "删除失败：%s" % e}
+
+    if want_s3(cfg) and s3_ready(cfg)[0]:
+        bucket = str(cfg.get("s3_bucket"))
+        key = _key_of(cfg, name)
+        try:
+            cli = _client(cfg)
+            cli.delete_object(bucket, key)      # S3 的 DELETE 本身幂等，不存在也返回 204
+            hit.append("s3")
+        except S3.S3Error as e:
+            if not (e.code in ("NoSuchKey", "NoSuchBucket") or e.status == 404):
+                return {"ok": False, "error": "对象存储删除失败：%s" % e}
+        except Exception as e:
+            return {"ok": False, "error": "对象存储删除失败：%s" % e}
+
+    if not hit:
         return {"ok": False, "error": "备份不存在：%s" % name}
-    try:
-        p.unlink()
-    except Exception as e:
-        return {"ok": False, "error": "删除失败：%s" % e}
-    return {"ok": True, "deleted": name}
+    return {"ok": True, "deleted": name, "where": hit}
 
 
 def export_text(cfg, name):
@@ -511,32 +874,35 @@ def export_text(cfg, name):
     不重新序列化：导出的字节和磁盘上那份完全一致 —— 拿去 diff、再导回来、
     或者贴给别人排查，都不会因为重新排版看出假差异。
     """
-    ok, detail = dir_status(cfg, create=False)
-    if not ok:
-        return {"ok": False, "error": detail}
     name = str(name or "").strip()
     if not NAME_RE.match(name):
         return {"ok": False, "error": "备份文件名不合法"}
-    p = Path(detail) / name
-    if not p.is_file():
-        return {"ok": False, "error": "备份不存在：%s" % name}
     try:
-        size = p.stat().st_size
-        if size > MAX_IMPORT_BYTES:
-            return {"ok": False, "error": "文件太大（%s），不通过页面导出" % _hsize(size)}
-        text = p.read_text(encoding="utf-8")
-    except Exception as e:
-        return {"ok": False, "error": "读不出来：%s" % e}
+        text, _src = _load_text(cfg, name)
+    except ValueError as e:
+        return {"ok": False, "error": str(e)}
+    size = len(text.encode("utf-8"))
+    if size > MAX_IMPORT_BYTES:
+        return {"ok": False, "error": "文件太大（%s），不通过页面导出" % _hsize(size)}
     return {"ok": True, "file": name, "content": text, "size": size}
 
 
 # ------------------------------------------------------------------ 定时
 
+def ready_to_backup(cfg):
+    """定时备份的前置条件：本地落点要目录，云端落点要连接参数齐备。"""
+    if want_local(cfg) and not str(cfg.get("backup_dir") or "").strip():
+        return False
+    if want_s3(cfg) and not s3_ready(cfg)[0]:
+        return False
+    return True
+
+
 def backup_due(cfg, state=None, now=None):
     """到点该不该自动备份。与日报同款判定：当天该跑、时间已过、今天还没跑过。"""
     if not cfg.get("backup_enabled"):
         return False
-    if not str(cfg.get("backup_dir") or "").strip():
+    if not ready_to_backup(cfg):
         return False
     days = cfg.get("backup_weekdays") or list(C.WEEKDAY_ALL)
     now = now or now_dt(cfg)
@@ -552,8 +918,12 @@ def backup_due(cfg, state=None, now=None):
 def next_backup_str(cfg, state=None, now=None):
     if not cfg.get("backup_enabled"):
         return "未启用"
-    if not str(cfg.get("backup_dir") or "").strip():
+    if want_local(cfg) and not str(cfg.get("backup_dir") or "").strip():
         return "未设置备份目录"
+    if want_s3(cfg):
+        ready, why = s3_ready(cfg)
+        if not ready:
+            return "对象存储未配置好：%s" % why
     days = [int(x) for x in (cfg.get("backup_weekdays") or list(C.WEEKDAY_ALL))]
     hh, mm = _hm(cfg)
     now = now or now_dt(cfg)

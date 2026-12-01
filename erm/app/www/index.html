@@ -871,6 +871,78 @@
         换机前留档、发给别人排查都行；导出的文件用「导入备份」能原样带回来。
       </div>
     </div>
+
+    <div class="card" style="margin-top:16px">
+      <h2>对象存储（S3 兼容）</h2>
+      <div class="hint" id="s3OffHint" style="display:none;margin:0 0 10px">
+        当前落点是「仅本地目录」，下面这些配置不会生效。
+      </div>
+      <div class="grid">
+        <div>
+          <label>备份落点</label>
+          <select id="backup_target">
+            <option value="local">仅本地目录</option>
+            <option value="s3">仅对象存储</option>
+            <option value="both">本地 + 对象存储</option>
+          </select>
+        </div>
+        <div>
+          <label>服务地址</label>
+          <input type="text" id="s3_endpoint" placeholder="http://127.0.0.1:9100" autocomplete="off">
+        </div>
+        <div>
+          <label>Bucket</label>
+          <input type="text" id="s3_bucket" placeholder="erm" autocomplete="off">
+        </div>
+      </div>
+
+      <div class="grid" style="margin-top:10px">
+        <div>
+          <label>Access Key</label>
+          <input type="text" id="s3_access_key" autocomplete="off">
+        </div>
+        <div>
+          <label>Secret Key</label>
+          <input type="password" id="s3_secret_key" autocomplete="new-password">
+        </div>
+        <div>
+          <label>区域（Region）</label>
+          <input type="text" id="s3_region" placeholder="us-east-1" autocomplete="off">
+        </div>
+      </div>
+
+      <div class="grid" style="margin-top:10px">
+        <div>
+          <label>对象前缀（可留空）</label>
+          <input type="text" id="s3_prefix" placeholder="erm-backup/">
+        </div>
+        <div>
+          <label>云端保留份数（0 = 不清理）</label>
+          <input type="number" id="s3_keep" min="0" max="999">
+        </div>
+      </div>
+
+      <div class="checks" style="margin-top:12px">
+        <label><input type="checkbox" id="s3_path_style"> 使用 path-style 地址（oneoss / MinIO 必须勾）</label>
+        <label><input type="checkbox" id="s3_verify_ssl"> 校验 HTTPS 证书</label>
+      </div>
+
+      <div class="row" style="margin-top:12px">
+        <button type="button" id="btnS3Test">测试连接</button>
+        <span class="hint" style="margin:0">用当前填的值真写一个探针对象再删掉，不落盘</span>
+      </div>
+      <div class="msg" id="s3Msg"></div>
+
+      <div class="notes">
+        · <b>只存对象存储</b>时本地目录可以留空：备份先拼成临时文件再上传，传完即删。<br>
+        · <b>本地 + 对象存储</b>是最稳的组合——本地恢复快，云端防盘坏、防误删。<br>
+        · 同一个 bucket 给多个应用共用时，靠<b>对象前缀</b>分开（如 <code>erm-backup/</code>）。<br>
+        · <b>对象存储跑在本机时，它防不了整机/整盘故障</b>——真异地备份要把地址指向另一台设备或云 OSS。<br>
+        · 列表里的来源标记：<b>本地</b> / <b>云端</b> / <b>两边</b>；换机重装后本地是空的，
+        云端那几份仍能直接「恢复」或「导出」。<br>
+        · 选「仅对象存储」时必须填齐地址、Bucket、Access Key、Secret Key，缺一项不会执行定时备份。
+      </div>
+    </div>
   </form>
 
   <div class="card">
@@ -1117,6 +1189,29 @@ function fillBackup(cfg){
   $('backup_include_config').checked = cfg.backup_include_config !== false;
   $('backup_include_state').checked = !!cfg.backup_include_state;
   set('backup_extra_files', (cfg.backup_extra_files || []).join('\n'));
+  // 对象存储（v1.2.5）
+  set('backup_target', cfg.backup_target || 'local');
+  set('s3_endpoint', cfg.s3_endpoint);
+  set('s3_bucket', cfg.s3_bucket);
+  set('s3_access_key', cfg.s3_access_key);
+  set('s3_secret_key', cfg.s3_secret_key);
+  set('s3_region', cfg.s3_region || 'us-east-1');
+  set('s3_prefix', cfg.s3_prefix);
+  set('s3_keep', cfg.s3_keep == null ? 30 : cfg.s3_keep);
+  $('s3_path_style').checked = cfg.s3_path_style !== false;
+  $('s3_verify_ssl').checked = cfg.s3_verify_ssl !== false;
+  syncS3Fields();
+}
+
+/* 落点不含云端时把对象存储那堆字段灰掉：能改但一看就知道当前不生效，
+   比留着全亮、结果备份时被忽略要清楚。 */
+function syncS3Fields(){
+  const on = ['s3', 'both'].includes($('backup_target').value);
+  ['s3_endpoint','s3_bucket','s3_access_key','s3_secret_key','s3_region',
+   's3_prefix','s3_keep','s3_path_style','s3_verify_ssl','btnS3Test']
+    .forEach(id => { const el = $(id); if (el) el.disabled = !on; });
+  const hint = $('s3OffHint');
+  if (hint) hint.style.display = on ? 'none' : 'block';
 }
 
 function fmtSize(n){
@@ -1135,12 +1230,20 @@ function renderBackupStat(bk){
   $('bkCount').textContent = bk.count || 0;
   $('bkKeepTxt').textContent = bk.keep ? (bk.keep + ' 份') : '不清理';
   const dir = $('bkDir');
-  if (!bk.dir) {
+  const bits = [];
+  if (bk.dir) {
+    bits.push('目录：' + bk.dir + (bk.dir_ok ? '' : '（' + (bk.dir_msg || '不可用') + '）'));
+  }
+  if (bk.s3_on) {
+    bits.push('对象存储：' + (bk.s3_bucket || '—') +
+              (bk.s3_ok ? '' : '（' + (bk.s3_msg || '未配置') + '）'));
+  }
+  if (!bits.length) {
     dir.className = 'bk-dir bad';
     dir.textContent = '还没设置备份目录';
   } else {
-    dir.className = 'bk-dir' + (bk.dir_ok ? '' : ' bad');
-    dir.textContent = '目录：' + bk.dir + (bk.dir_ok ? '' : '（' + (bk.dir_msg || '不可用') + '）');
+    dir.className = 'bk-dir' + (((bk.dir && !bk.dir_ok) || (bk.s3_on && !bk.s3_ok)) ? ' bad' : '');
+    dir.textContent = bits.join('  ·  ');
   }
 }
 
@@ -1151,10 +1254,16 @@ async function loadBackups(){
     const d = await call('backup_list');
     const rows = d.rows || [];
     if (!rows.length) {
-      box.innerHTML = '<div class="empty">' + esc(
-        !d.dir ? '先在上面填「备份目录」并保存，再点「立即备份」'
-               : (d.dir_ok ? '还没有备份，点「立即备份」生成第一份'
-                           : '目录不可用：' + (d.dir_msg || d.dir))) + '</div>';
+      let why = '';
+      if (d.target === 's3') {
+        why = d.s3_ok ? '还没有备份，点「立即备份」生成第一份'
+                      : '对象存储还没配好：' + (d.s3_msg || '');
+      } else {
+        why = !d.dir ? '先在上面填「备份目录」并保存，再点「立即备份」'
+            : (d.dir_ok ? '还没有备份，点「立即备份」生成第一份'
+                        : '目录不可用：' + (d.dir_msg || d.dir));
+      }
+      box.innerHTML = '<div class="empty">' + esc(why) + '</div>';
       return;
     }
     let html = '<table class="bk"><thead><tr><th>时间</th><th>类型</th><th>大小</th>' +
@@ -1164,7 +1273,11 @@ async function loadBackups(){
       html += '<tr>' +
         '<td class="c-name" data-label="">' + esc(r.time_str) + '</td>' +
         '<td data-label="类型"><span class="tag ' +
-            (r.reason === 'pre-restore' ? 'mid' : 'ok') + '">' + esc(kind) + '</span></td>' +
+            (r.reason === 'pre-restore' ? 'mid' : 'ok') + '">' + esc(kind) + '</span>' +
+            (r.source && r.source !== 'local'
+              ? ' <span class="tag mid" title="这份备份在对象存储里">' +
+                (r.source === 'both' ? '两边' : '云端') + '</span>'
+              : '') + '</td>' +
         '<td class="num" data-label="大小">' + fmtSize(r.size) + '</td>' +
         '<td data-label="内容">' + esc((r.items || []).join('、') || '—') + '</td>' +
         '<td class="ops" data-label="操作">' +
@@ -1273,6 +1386,30 @@ $('bkFile').onchange = async () => {
 
 $('bkForm').addEventListener('input', () => { bkDirty = true; });
 $('bkForm').addEventListener('change', () => { bkDirty = true; });
+$('backup_target').addEventListener('change', syncS3Fields);
+
+/* 测试连接：把表单里当前填的值带上试一次，不保存 —— 配错了先知道，别等半夜定时才发现 */
+$('btnS3Test').onclick = async () => {
+  const btn = $('btnS3Test'); btn.disabled = true;
+  showMsg($('s3Msg'), '正在连接…', '');
+  try {
+    const d = await call('backup_s3_test', {
+      s3_endpoint: $('s3_endpoint').value.trim(),
+      s3_bucket: $('s3_bucket').value.trim(),
+      s3_access_key: $('s3_access_key').value.trim(),
+      s3_secret_key: $('s3_secret_key').value,
+      s3_region: $('s3_region').value.trim(),
+      s3_prefix: $('s3_prefix').value.trim(),
+      s3_path_style: $('s3_path_style').checked,
+      s3_verify_ssl: $('s3_verify_ssl').checked
+    });
+    const r = (d.s3_test || {});
+    showMsg($('s3Msg'), r.ok ? ('连接正常：' + (r.message || '')) : ('连接失败：' + (r.error || '')),
+            r.ok ? 'ok' : 'bad');
+  } catch (e) {
+    showMsg($('s3Msg'), '连接失败：' + e.message, 'bad');
+  } finally { btn.disabled = false; }
+};
 
 $('btnSaveBackup').onclick = async () => {
   const cfg = {
@@ -1284,7 +1421,17 @@ $('btnSaveBackup').onclick = async () => {
     backup_include_config: $('backup_include_config').checked,
     backup_include_state: $('backup_include_state').checked,
     backup_extra_files: $('backup_extra_files').value
-      .split('\n').map(s => s.trim()).filter(Boolean)
+      .split('\n').map(s => s.trim()).filter(Boolean),
+    backup_target: $('backup_target').value || 'local',
+    s3_endpoint: $('s3_endpoint').value.trim(),
+    s3_bucket: $('s3_bucket').value.trim(),
+    s3_access_key: $('s3_access_key').value.trim(),
+    s3_secret_key: $('s3_secret_key').value,
+    s3_region: $('s3_region').value.trim() || 'us-east-1',
+    s3_prefix: $('s3_prefix').value.trim(),
+    s3_keep: $('s3_keep').value === '' ? 30 : $('s3_keep').value,
+    s3_path_style: $('s3_path_style').checked,
+    s3_verify_ssl: $('s3_verify_ssl').checked
   };
   const btn = $('btnSaveBackup'); btn.disabled = true;
   try {
@@ -1306,9 +1453,14 @@ $('btnBackupNow').onclick = async () => {
     const r = d.backup_result || {};
     if (!r.ok) throw new Error(r.error || '备份失败');
     render(d);
-    showMsg($('bkMsg'), '已备份 ' + r.file + '（' + fmtSize(r.size) + '）' +
+    const s3 = r.s3;
+    const s3txt = !s3 ? ''
+      : (s3.ok ? '\n已上传对象存储：' + s3.bucket + '/' + s3.key
+               : '\n对象存储上传失败：' + (s3.error || ''));
+    showMsg($('bkMsg'), '已备份 ' + r.file + '（' + fmtSize(r.size) + '）' + s3txt +
             ((r.removed || []).length ? '\n按保留份数清理了 ' + r.removed.length + ' 份旧备份' : '') +
-            ((r.warnings || []).length ? '\n跳过：\n· ' + r.warnings.join('\n· ') : ''), 'ok');
+            ((r.warnings || []).length ? '\n注意：\n· ' + r.warnings.join('\n· ') : ''),
+            (r.warnings || []).length ? 'warn' : 'ok');
     loadBackups();
   } catch (e) {
     showMsg($('bkMsg'), '备份失败：' + e.message, 'bad');

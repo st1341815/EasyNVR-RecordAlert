@@ -1339,6 +1339,15 @@ def test_backup():
     ok('data-act="export"' in html, "UI：备份记录每行有「导出」按钮")
     ok(html.index('data-act="export"') < html.index('data-act="restore"'),
        "UI：「导出」排在「恢复」之前")
+    # 对象存储（v1.2.5）UI：配置项、测试按钮、落点下拉都得在
+    for el in ('id="backup_target"', 'id="s3_endpoint"', 'id="s3_bucket"',
+               'id="s3_access_key"', 'id="s3_secret_key"', 'id="s3_prefix"',
+               'id="s3_keep"', 'id="s3_path_style"', 'id="s3_verify_ssl"',
+               'id="btnS3Test"', 'id="s3Msg"', 'id="s3OffHint"'):
+        ok(el in html, "UI 对象存储：存在 %s" % el)
+    for val in ('value="local"', 'value="s3"', 'value="both"'):
+        ok(val in html, "UI 对象存储：落点选项有 %s" % val)
+    ok("backup_s3_test" in html, "UI 对象存储：「测试连接」调的是 backup_s3_test")
 
     # ⑧ 导入：校验内容、不认上传的文件名、时间戳沿用内容里的 created_at
     icfg = C.normalize({"backup_dir": str(bkdir), "backup_keep": 0})
@@ -1397,6 +1406,67 @@ def test_backup():
     eq(exp["size"], p3.stat().st_size, "导出：大小与磁盘一致")
     ok(not B.export_text(icfg, "../x.json")["ok"], "导出：拒绝非法文件名")
     ok(not B.export_text(icfg, "erm-backup-20000101-000000.json")["ok"], "导出：不存在时拒绝")
+
+    # ⑪ 对象存储（v1.2.5）：配置归一、落点判定、缺项拦截、key 映射
+    eq(C.normalize({"backup_target": "s3"})["backup_target"], "s3",
+       "对象存储：落点 s3 被接受")
+    eq(C.normalize({"backup_target": "bogus"})["backup_target"], "local",
+       "对象存储：非法落点回落到 local")
+    eq(C.normalize({"s3_prefix": "/erm-backup/"})["s3_prefix"], "erm-backup/",
+       "对象存储：前缀归一成「无前导斜杠 + 有尾斜杠」")
+    eq(C.normalize({"s3_prefix": ""})["s3_prefix"], "", "对象存储：空前缀允许（放 bucket 根）")
+    eq(C.normalize({"s3_bucket": "/erm/"})["s3_bucket"], "erm", "对象存储：bucket 名去掉斜杠")
+
+    s3full = C.normalize({"backup_target": "both", "s3_endpoint": "http://127.0.0.1:9100",
+                          "s3_bucket": "erm", "s3_access_key": "ak", "s3_secret_key": "sk"})
+    ok(B.want_local(s3full) and B.want_s3(s3full), "对象存储：both 同时落本地与云端")
+    ok(B.s3_ready(s3full)[0], "对象存储：四项齐全即就绪")
+    ok(not B.s3_ready(C.normalize({"backup_target": "s3"}))[0],
+       "对象存储：缺配置时明确报不就绪")
+    ok("Bucket" in B.s3_ready(C.normalize({"backup_target": "s3"}))[1],
+       "对象存储：缺项说明里点出缺的是 Bucket")
+    ok(not B.s3_ready(C.normalize({"backup_target": "s3", "s3_endpoint": "127.0.0.1:9100",
+                                   "s3_bucket": "b", "s3_access_key": "a",
+                                   "s3_secret_key": "s"}))[0],
+       "对象存储：地址缺 http(s):// 前缀时拒绝")
+
+    # 落点只选云端却没配好 → 直接失败，绝不悄悄退回本地
+    r = B.run_backup(C.normalize({"backup_target": "s3"}), {})
+    ok(not r["ok"], "对象存储：落点选云端但没配好时拒绝执行", r)
+    ok("对象存储" in (r.get("error") or ""), "对象存储：错误信息点明是对象存储没配好")
+
+    # 只上云时没有本地目录也算就绪；只落本地时没目录不算
+    s3only = C.normalize({"backup_target": "s3", "s3_endpoint": "http://127.0.0.1:9100",
+                          "s3_bucket": "erm", "s3_access_key": "ak", "s3_secret_key": "sk"})
+    ok(B.ready_to_backup(s3only), "对象存储：只上云时没有本地目录也算就绪")
+    ok(not B.ready_to_backup(s3full),
+       "对象存储：both 落点缺本地目录时不算就绪（两边都得能写）")
+    ok(not B.ready_to_backup(C.normalize({"backup_target": "local", "backup_dir": ""})),
+       "对象存储：只落本地时没目录不算就绪")
+
+    # key 映射：上传 = 前缀 + 文件名；列举时能还原回文件名，前缀不匹配的丢掉
+    eq(B._key_of(s3full, "erm-backup-20260101-030000.json"),
+       "erm-backup/erm-backup-20260101-030000.json", "对象存储：上传 key = 前缀 + 文件名")
+    eq(B._name_of(s3full, "erm-backup/erm-backup-20260101-030000.json"),
+       "erm-backup-20260101-030000.json", "对象存储：能从对象 key 还原备份文件名")
+    eq(B._name_of(s3full, "other/x.json"), "", "对象存储：前缀不匹配的对象被忽略")
+
+    # 恢复旧快照时，对象存储的连接参数不能被一并退回旧值
+    for k in ("backup_target", "s3_endpoint", "s3_bucket", "s3_access_key", "s3_secret_key"):
+        ok(k in B.PROTECTED_ON_RESTORE, "对象存储：恢复旧快照不动 %s" % k)
+
+    # 签名算法：同一输入必须稳定，改一个字节必须变（自证式回归，防手滑）
+    cli = B._client(s3full)
+    eq(cli._signing_key("20260101").hex(), cli._signing_key("20260101").hex(),
+       "对象存储：签名密钥对同一日期稳定")
+    ok(cli._signing_key("20260101") != cli._signing_key("20260102"),
+       "对象存储：换日期签名密钥必变")
+
+    # ⑫ 真实连通（默认跳过：自检不该依赖外部服务）
+    #    要跑请设 ERM_S3_TEST=1，并保证上面的 s3full 指向一台真的对象存储。
+    if os.environ.get("ERM_S3_TEST") == "1":
+        res = B.s3_test(s3full)
+        ok(res["ok"], "对象存储：真实连通 + 写入/读回/删除探针", res)
 
 
 def test_uninstall_wizard():

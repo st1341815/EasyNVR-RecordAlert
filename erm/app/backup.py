@@ -90,23 +90,82 @@ def dir_of(cfg):
     return Path(raw)
 
 
+_IO_HINT = {
+    errno.EIO: "输入/输出错误",
+    errno.ENOTCONN: "设备未连接",
+    errno.ESTALE: "句柄已失效",
+    errno.ENODEV: "设备不存在",
+    errno.EHOSTDOWN: "远端主机已停机",
+    errno.EHOSTUNREACH: "远端主机不可达",
+    errno.ENETUNREACH: "网络不可达",
+    errno.ETIMEDOUT: "访问超时",
+    errno.EPERM: "没有权限",
+    errno.EACCES: "没有权限",
+}
+
+
+def _io_reason(exc):
+    """把 OSError 翻成一句人话，给「目录不可访问」的提示用。"""
+    txt = getattr(exc, "strerror", "") or str(exc)
+    hint = _IO_HINT.get(getattr(exc, "errno", None))
+    if not hint or hint in txt:
+        return txt
+    return "%s：%s" % (hint, txt)
+
+
+def dir_usable(d):
+    """d 是不是一个能列的目录 —— 对 OSError 免疫的 is_dir()。
+
+    远端挂载（WebDAV / NFS / SMB / 云盘 FUSE）掉线时，is_dir()/exists() 抛的是
+    OSError(EIO) 而不是返回 False。逐个调用点去接太容易漏，统一走这里。
+    """
+    if d is None:
+        return False
+    try:
+        return d.is_dir()
+    except OSError:
+        return False
+
+
 def dir_status(cfg, create=False):
-    """检查备份目录能否用。返回 (ok, 说明)。"""
+    """检查备份目录能否用。返回 (ok, 说明)。
+
+    **远端目录不能裸调 exists/is_dir**（v1.2.6）：备份目录常挂在 WebDAV / NFS /
+    SMB 的 FUSE 挂载上，对端一断，stat 拿到的是 OSError(EIO)，不是「不存在」。
+    Path.exists() 内部就是裸 os.stat，异常会一路穿透到 status 接口和备份线程——
+    实测表现是页面每 15 秒刷一次完整 traceback、21 小时堆了 3248 条，而且
+    「关掉备份开关」也止不住（开关只停定时任务，status 仍在检查目录）。
+    目录不可用是可预期状态，在这里就地转成 (False, 原因)，不向上抛。
+    """
     d = dir_of(cfg)
     if d is None:
         return False, "未设置备份目录"
     if not d.is_absolute():
         return False, "备份目录必须是绝对路径"
-    if not d.exists():
+    try:
+        exists = d.exists()
+    except OSError as e:
+        return False, "目录不可访问：%s（%s）" % (d, _io_reason(e))
+    if not exists:
         if not create:
             return False, "目录不存在：%s" % d
         try:
             d.mkdir(parents=True, exist_ok=True)
+        except OSError as e:
+            return False, "创建目录失败：%s（%s）" % (d, _io_reason(e))
         except Exception as e:
             return False, "创建目录失败：%s" % e
-    if not d.is_dir():
+    try:
+        is_dir = d.is_dir()
+    except OSError as e:
+        return False, "目录不可访问：%s（%s）" % (d, _io_reason(e))
+    if not is_dir:
         return False, "不是目录：%s" % d
-    if not os.access(str(d), os.W_OK):
+    try:
+        writable = os.access(str(d), os.W_OK)
+    except OSError:
+        writable = False
+    if not writable:
         return False, "目录不可写：%s" % d
     return True, str(d)
 
@@ -523,7 +582,7 @@ def _name_time(name):
 
 def _list_local(cfg, limit=100):
     d = dir_of(cfg)
-    if d is None or not d.is_dir():
+    if not dir_usable(d):
         return []
     rows = []
     for p in d.glob(PREFIX + "*" + SUFFIX):
@@ -586,7 +645,7 @@ def count_backups(cfg):
     """
     d = dir_of(cfg)
     local = 0
-    if d is not None and d.is_dir():
+    if dir_usable(d):
         try:
             local = sum(1 for p in d.glob(PREFIX + "*" + SUFFIX)
                         if NAME_RE.match(p.name) and p.is_file())
@@ -622,7 +681,7 @@ def _count_merged(cfg, local):
 
 def _local_names(cfg):
     d = dir_of(cfg)
-    if d is None or not d.is_dir():
+    if not dir_usable(d):
         return set()
     try:
         return {p.name for p in d.glob(PREFIX + "*" + SUFFIX)
@@ -634,7 +693,7 @@ def _local_names(cfg):
 def prune(cfg, keep=None, exclude=""):
     """只保留最近 N 份。返回被删掉的文件名。"""
     d = dir_of(cfg)
-    if d is None or not d.is_dir():
+    if not dir_usable(d):
         return []
     try:
         keep = int(keep if keep is not None else (cfg.get("backup_keep") or 0))

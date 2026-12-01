@@ -1469,6 +1469,59 @@ def test_backup():
         ok(res["ok"], "对象存储：真实连通 + 写入/读回/删除探针", res)
 
 
+def test_backup_dir_io_guard():
+    """v1.2.6：远端备份目录掉线时，目录检查与状态摘要都不许抛异常。
+
+    起因：备份目录挂在 WebDAV 远程挂载上，对端一停，os.stat 返回 EIO；
+    Path.exists() 内部就是裸 os.stat，异常一路穿透到 status 接口和备份线程 ——
+    页面每 15 秒刷一次完整栈，实测 21 小时堆了 3248 条。而且在界面里关掉
+    备份开关也没用：当时 backup_summary 不看 enabled，照样去 stat。
+    """
+    import errno as _errno
+    import pathlib
+    import backup as B
+    import server as SV
+    from unittest import mock
+
+    dead = "/vol02/0000-0-dead/dead-target"
+    bad = C.normalize({"backup_dir": dead, "backup_enabled": True})
+
+    # ① dir_status：stat 抛 EIO → 返回「不可访问」，一层都不许漏出去
+    with mock.patch.object(pathlib.Path, "exists",
+                           mock.Mock(side_effect=OSError(_errno.EIO, "Input/output error"))):
+        okk, msg = B.dir_status(bad)
+    ok(not okk, "容错：目录 stat 抛 EIO 时返回不可用，不往上抛异常", msg)
+    ok("不可访问" in msg, "容错：提示是「目录不可访问」，不是「目录不存在」", msg)
+    ok("输入/输出错误" in msg, "容错：EIO 翻成人话，用户才知道是存储掉了", msg)
+
+    # ② is_dir 也要兜住（exists 通过、is_dir 失败是真实存在的另一条时序）
+    with mock.patch.object(pathlib.Path, "exists", return_value=True), \
+         mock.patch.object(pathlib.Path, "is_dir",
+                           mock.Mock(side_effect=OSError(_errno.EIO, "Input/output error"))):
+        okk, msg = B.dir_status(bad)
+    ok(not okk, "容错：is_dir 抛 EIO 时同样返回不可用", msg)
+
+    # ③ 备份关掉时，状态摘要根本不该去碰目录 —— 否则「关掉备份」照样报错
+    off = C.normalize({"backup_dir": dead, "backup_enabled": False})
+    with mock.patch.object(B, "dir_status",
+                           mock.Mock(side_effect=AssertionError("备份关着还去 stat 目录"))):
+        sm = SV.backup_summary(off, {})
+    ok(sm["enabled"] is False, "容错：未启用时摘要 enabled=False")
+    eq(sm["dir"], dead, "容错：目录照旧显示出来，用户才知道该清哪儿")
+    eq(sm["dir_msg"], "备份未启用", "容错：关掉备份后说「未启用」，不再说「不可访问」")
+
+    # ④ 没配目录时提示不变
+    sm = SV.backup_summary(C.normalize({"backup_dir": "", "backup_enabled": False}), {})
+    eq(sm["dir_msg"], "未设置备份目录", "容错：没配目录仍报「未设置备份目录」")
+
+    # ⑤ 同类错误窗口内只落一条，其余折叠
+    with mock.patch.object(SV, "log", mock.Mock()):
+        SV._LOG_SEEN.clear()
+        ok(SV.log_once("error", "同样的错", "备份线程异常") is True, "去重：首次照常落盘")
+        ok(SV.log_once("error", "同样的错", "备份线程异常") is False, "去重：窗口内第二次折叠")
+        ok(SV.log_once("warning", "另一种错", "别的失败") is True, "去重：不同 key 各记一条")
+
+
 def test_uninstall_wizard():
     """v1.1.4：卸载向导——让用户选「保留现有文件」还是「清除所有套件数据文件」。"""
     pkg = os.path.dirname(APP)
@@ -1592,7 +1645,7 @@ def main():
                    test_scan_alert_and_silence, test_daily_schedule, test_report_text,
                    test_push_plan_and_report_window, test_stats,
                    test_normalize_keeps_secret, test_ui_shell, test_log_reverse,
-                   test_backup,
+                   test_backup, test_backup_dir_io_guard,
                    test_uninstall_wizard, test_nvr_health):
             fn()
         test_push(webhook)

@@ -17,6 +17,7 @@
 
 import fcntl
 import json
+import logging
 import os
 import re
 import signal
@@ -31,7 +32,7 @@ from urllib.parse import parse_qs, urlparse
 
 APP_NAME = "erm"
 GATEWAY_PREFIX = "/app/" + APP_NAME
-VERSION = "1.2.5"
+VERSION = "1.2.6"
 # 请求体上限：导入备份是唯一的大请求（备份文件正常十几 KB）。
 # 超限在读完之前就拒绝，别把几百 MB 先读进内存再报错。
 MAX_BODY_BYTES = 12 * 1024 * 1024
@@ -56,6 +57,37 @@ STATE = C.load_state()            # 唯一一份运行状态（后台线程与 A
 STARTED_AT = int(time.time())
 STOP_EVENT = threading.Event()
 M.setup_logging()
+
+# v1.2.6：同一类错误在窗口期内只落一条日志，其余折叠成计数。
+# 远端备份目录掉线时，status 每 15 秒失败一次、每次打一整段 traceback，
+# 实测 21 小时堆了 3248 条 —— 真正要看的那条被埋掉，日志页也翻不动。
+LOG_WINDOW = 300.0
+_LOG_SEEN = {}
+
+
+def log_once(level, key, msg, stack=""):
+    """按 key 去重的日志输出。返回本次是否真的落盘。"""
+    now = time.time()
+    rec = _LOG_SEEN.get(key)
+    if rec is not None and now - rec["ts"] < LOG_WINDOW:
+        rec["n"] += 1
+        return False
+    folded = rec["n"] if rec else 0
+    _LOG_SEEN[key] = {"ts": now, "n": 0}
+    if len(_LOG_SEEN) > 64:                  # 键不会无限增长
+        for k in [k for k, v in list(_LOG_SEEN.items())
+                  if now - v["ts"] >= LOG_WINDOW]:
+            _LOG_SEEN.pop(k, None)
+    if folded:
+        msg = "%s（同类此前 %d 次已折叠）" % (msg, folded)
+    if stack:
+        msg = "%s\n%s" % (msg, stack)
+    log.log(logging.ERROR if level == "error" else logging.WARNING, "%s", msg)
+    return True
+
+
+def _err_key(prefix, e):
+    return "%s|%s|%s" % (prefix, type(e).__name__, str(e)[:120])
 log = M.logger
 
 MIME = {
@@ -300,7 +332,16 @@ def nvr_health_summary(cfg, st=None):
 def backup_summary(cfg, st=None):
     """「备份」页与顶栏要的一小份摘要。除列目录数份数外不做别的 IO。"""
     st = st if isinstance(st, dict) else STATE
-    ok, msg = B.dir_status(cfg)
+    # v1.2.6：备份关掉时不再去 stat 备份目录。以前这里是无条件 dir_status，
+    # 只要 backup_dir 还留着值（哪怕指向一个已经断开的远端挂载），页面每轮询
+    # 一次就 stat 一次、报一次错 ——「在界面里关掉备份也没用」就是这么来的：
+    # 开关只管定时任务，管不住状态接口。目录只读检查留给真正要写的时候做。
+    if cfg.get("backup_enabled"):
+        ok, msg = B.dir_status(cfg)
+    elif not str(cfg.get("backup_dir") or "").strip():
+        ok, msg = False, "未设置备份目录"
+    else:
+        ok, msg = False, "备份未启用"
     s3_ok, s3_msg = B.s3_ready(cfg)
     last_ts = st.get("last_backup_ts") or 0
     return {
@@ -653,7 +694,8 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 self._json(handle_action({"action": (qd.get("action", [""])[0])}, qd))
             except Exception as e:
-                log.error("API 异常: %s\n%s", e, traceback.format_exc())
+                log_once("error", _err_key("api", e), "API 异常: %s" % e,
+                         traceback.format_exc())
                 self._json({"ok": False, "error": str(e)}, 500)
             return
         self._static(p)
@@ -676,7 +718,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             self._json(handle_action(body, parse_qs(q)))
         except Exception as e:
-            log.error("API 异常: %s\n%s", e, traceback.format_exc())
+            log_once("error", _err_key("api", e), "API 异常: %s" % e,
+                     traceback.format_exc())
             self._json({"ok": False, "error": str(e)}, 500)
 
     do_HEAD = do_GET
@@ -810,9 +853,14 @@ def backup_loop():
                     if res.get("removed"):
                         log.info("按保留份数清理：%s", "、".join(res["removed"]))
                 else:
-                    log.warning("定时备份失败：%s", res.get("error"))
+                    # 备份失败不写 last_backup_day，下一轮 15 秒后还会再试；
+                    # 目录掉线这类持续性故障会一直失败，日志按原因去重。
+                    log_once("warning", "sched|%s" % res.get("error"),
+                             "定时备份失败：%s" % res.get("error"))
         except Exception as e:
-            log.exception("备份线程异常: %s", e)
+            # 同理：远端目录 IO 异常时每 15 秒抛一次，只留第一条完整栈。
+            log_once("error", _err_key("backup_loop", e),
+                     "备份线程异常: %s" % e, traceback.format_exc())
         STOP_EVENT.wait(15)
 
 

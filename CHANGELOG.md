@@ -11,6 +11,69 @@
 - Release 附件：`EasyNVR-RecordAlert-<版本>.fpk`
 - 主题写正文首行 `## v<版本> · 主题`；仓库内构建产物固定 `dist/erm.fpk`
 
+## v1.2.6 · 备份目录掉线不再让整机刷屏
+
+### 一、现场
+
+备份目录指向一台设备上的 WebDAV 挂载（`/vol02/<id>/xxx/Backup/EasyNVR_RecordAlert`），
+对端服务停了。于是：
+
+```
+OSError: [Errno 5] Input/output error: '/vol02/1000-1-70779f5f/admin 共享给我/Backup/EasyNVR_RecordAlert'
+  File "backup.py", line 94, in dir_status
+    if not d.exists():
+```
+
+日志 21 小时堆了 **3248 条**完整 traceback；页面每 15 秒报一次；在界面里
+**把备份关掉再打开，照样报**。数据本身没坏，坏的是「一个可预期的运维状态
+被当成了程序异常」。
+
+### 二、三个各自的洞
+
+**① `Path.exists()` 不认识「连不上」和「不存在」的区别。**
+
+`pathlib` 的 `exists()` 只吞 `ENOENT / ENOTDIR / EBADF / ELOOP`，`EIO` 会原样抛。
+而 `dir_status()` 里 `exists()` / `is_dir()` / `os.access()` 全是裸调用，
+于是远端挂载一掉线，异常就穿透到 status 接口和备份线程。
+`list_backups` / `count_backups` / 恢复 / 导出里的 `d.is_dir()` 同样中招。
+
+现在统一走 `dir_usable()` 和带 `try` 的 `dir_status()`，把
+`EIO / ESTALE / EHOSTDOWN / ETIMEDOUT / ENOTCONN / ENODEV` 翻成人话，
+返回 `(False, "目录不可访问：<路径>（输入/输出错误）")`。
+
+**② 备份开关管不住状态接口。**
+
+`backup_summary()` 原来是无条件 `dir_status(cfg)` —— 只要 `backup_dir` 里还留着值，
+前端每轮询一次就 stat 一次、报一次错。开关只控制「定时任务跑不跑」，
+控制不了「状态页去不去碰目录」。这就是「关掉备份也没用」的真正原因。
+
+现在 `backup_enabled=false` 时直接返回「备份未启用」，一个 IO 都不做；
+目录本身仍然显示出来（方便自己发现还留着个坏路径），只是不再去访问它。
+
+**③ 同一类错误重复落盘，把要看的埋掉了。**
+
+新增 `log_once(level, key, msg)`：同一 key 在 **5 分钟**内只输出一条，
+其余折叠成计数，恢复输出时带上「同类此前 N 次已折叠」。键上限 64 个，
+过期即清，不会无限增长。用在三处：`do_GET` / `do_POST` 的 API 异常、
+`backup_loop` 的线程异常、定时备份失败（按失败原因去重，因为失败不写
+`last_backup_day`，下一轮 15 秒后还会再来一次）。
+
+### 三、验证
+
+自检 514 → **525 项**，新增 `test_backup_dir_io_guard()` 11 条：
+
+- `exists()` 抛 `EIO` → 返回「目录不可访问」，不抛异常，且提示里有「输入/输出错误」；
+- `is_dir()` 抛 `EIO` 同样兜住（`exists` 通过后仍可能在这一步炸）；
+- 备份关闭时 `backup_summary` **完全不调用** `dir_status`（用 mock 断言未被调用），
+  且 `dir_msg` 是「备份未启用」而不是「目录不可访问」；
+- 没配目录时仍显示「未设置备份目录」（不改变老行为）；
+- `log_once` 首次落盘、窗口内折叠、换 key 照常输出。
+
+线上实测复现条件与修复效果：`/vol02/1000-1-70779f5f` 至今仍是 EIO 状态，
+升级后页面不再报错，日志只留一条。
+
+---
+
 ## v1.2.5 · 备份支持对象存储（S3 兼容）
 
 ### 一、为什么加

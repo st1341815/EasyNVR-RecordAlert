@@ -1521,6 +1521,36 @@ def test_backup_dir_io_guard():
         ok(SV.log_once("error", "同样的错", "备份线程异常") is False, "去重：窗口内第二次折叠")
         ok(SV.log_once("warning", "另一种错", "别的失败") is True, "去重：不同 key 各记一条")
 
+    # ⑥ 比抛异常更难缠的一种：根本不返回。半死的 FUSE 挂载会让 stat 在内核里
+    #    重试，备份线程持着全局 LOCK 被拖住 → /api 全挂、页面白屏（真机复现过）。
+    #    探测必须带超时，宁可判「不可用」也不能陪它一起等。
+    import time as _time
+
+    def _hang(_self, *a, **kw):
+        _time.sleep(5)
+        return False
+
+    saved_timeout = B.PROBE_TIMEOUT
+    B.PROBE_TIMEOUT = 0.2
+    B._PROBE_FAIL.clear()
+    try:
+        with mock.patch.object(pathlib.Path, "exists", _hang):
+            t0 = _time.time()
+            okk, msg = B.dir_status(C.normalize({"backup_dir": "/hang/forever"}))
+            dt = _time.time() - t0
+        ok(not okk, "超时：探测挂起时按不可用处理", msg)
+        ok(dt < 2.0, "超时：调用方 %.2fs 内拿到结果，不被挂载拖死" % dt)
+        ok("超时" in msg, "超时：提示写明「响应超时」", msg)
+
+        # 超时结果要短暂记住，否则每轮轮询都要再等一次超时
+        t0 = _time.time()
+        with mock.patch.object(pathlib.Path, "exists", _hang):
+            B.dir_status(C.normalize({"backup_dir": "/hang/forever"}))
+        ok(_time.time() - t0 < 0.2, "超时：同一路径 60 秒内不再重复探测（不再挂第二次）")
+    finally:
+        B.PROBE_TIMEOUT = saved_timeout
+        B._PROBE_FAIL.clear()
+
 
 def test_uninstall_wizard():
     """v1.1.4：卸载向导——让用户选「保留现有文件」还是「清除所有套件数据文件」。"""

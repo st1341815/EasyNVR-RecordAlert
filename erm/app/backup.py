@@ -22,6 +22,7 @@ import json
 import os
 import re
 import tempfile
+import threading
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -113,8 +114,46 @@ def _io_reason(exc):
     return "%s：%s" % (hint, txt)
 
 
+# v1.2.6：远端挂载的 IO 探测加超时。
+# 半死的 FUSE 挂载不只是「抛异常」——它还会挂。实测把一个备份目录指回断掉的
+# WebDAV 挂载后，mkdir/stat 在内核里重试，调用线程被拖住；而备份线程持着
+# 全局 LOCK，于是 /api 的所有请求一起挂起，页面白屏。异常能接，挂起接不住，
+# 所以每次探测都丢进临时线程里，join 一个上限，超时就当「不可用」。
+PROBE_TIMEOUT = 3.0        # 秒；NAS 内网正常远低于此
+PROBE_FAIL_TTL = 60.0      # 探测超时/出错后记住多久，避免每轮轮询再挂 3 秒
+_PROBE_FAIL = {}           # key -> (ts, reason)
+
+
+def _probe(key, fn):
+    """带超时与短期缓存的 IO 探测，返回值同 fn；超时抛 OSError(ETIMEDOUT)。"""
+    now = time.time()
+    cached = _PROBE_FAIL.get(key)
+    if cached and now - cached[0] < PROBE_FAIL_TTL:
+        raise OSError(errno.ETIMEDOUT, cached[1])
+    box = {}
+
+    def worker():
+        try:
+            box["v"] = fn()
+        except BaseException as exc:           # noqa: BLE001 交给调用方处理
+            box["e"] = exc
+
+    t = threading.Thread(target=worker, daemon=True)
+    t.start()
+    t.join(PROBE_TIMEOUT)
+    if t.is_alive():
+        # 线程还在内核里等，不能回收；记下原因，接下来一分钟不再发起探测。
+        reason = "响应超时（远端挂载可能已断开）"
+        _PROBE_FAIL[key] = (now, reason)
+        raise OSError(errno.ETIMEDOUT, reason)
+    _PROBE_FAIL.pop(key, None)
+    if "e" in box:
+        raise box["e"]
+    return box.get("v")
+
+
 def dir_usable(d):
-    """d 是不是一个能列的目录 —— 对 OSError 免疫的 is_dir()。
+    """d 是不是一个能列的目录 —— 对 OSError 免疫、且带超时的 is_dir()。
 
     远端挂载（WebDAV / NFS / SMB / 云盘 FUSE）掉线时，is_dir()/exists() 抛的是
     OSError(EIO) 而不是返回 False。逐个调用点去接太容易漏，统一走这里。
@@ -122,7 +161,7 @@ def dir_usable(d):
     if d is None:
         return False
     try:
-        return d.is_dir()
+        return bool(_probe("isdir:%s" % d, d.is_dir))
     except OSError:
         return False
 
@@ -143,26 +182,27 @@ def dir_status(cfg, create=False):
     if not d.is_absolute():
         return False, "备份目录必须是绝对路径"
     try:
-        exists = d.exists()
+        exists = _probe("exists:%s" % d, d.exists)
     except OSError as e:
         return False, "目录不可访问：%s（%s）" % (d, _io_reason(e))
     if not exists:
         if not create:
             return False, "目录不存在：%s" % d
         try:
-            d.mkdir(parents=True, exist_ok=True)
+            _probe("mkdir:%s" % d,
+                   lambda: d.mkdir(parents=True, exist_ok=True))
         except OSError as e:
             return False, "创建目录失败：%s（%s）" % (d, _io_reason(e))
         except Exception as e:
             return False, "创建目录失败：%s" % e
     try:
-        is_dir = d.is_dir()
+        is_dir = _probe("isdir:%s" % d, d.is_dir)
     except OSError as e:
         return False, "目录不可访问：%s（%s）" % (d, _io_reason(e))
     if not is_dir:
         return False, "不是目录：%s" % d
     try:
-        writable = os.access(str(d), os.W_OK)
+        writable = _probe("access:%s" % d, lambda: os.access(str(d), os.W_OK))
     except OSError:
         writable = False
     if not writable:

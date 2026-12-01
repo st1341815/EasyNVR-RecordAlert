@@ -29,8 +29,19 @@
       "install_type": "",
       "is_docker": false,
       "service_port": "",
-      "details_updated_at": "2026-11-11T09:39:00+08:00",
+      "details_updated_at": "2026-12-01T23:28:00+08:00",
       "releases": {
+        "1.2.9": {
+          "changelog": "对象存储卡片补上自己的保存按钮：S3 配置一直随「保存备份设置」一起提交（两张卡同在一个表单、一次 save_config，后端只认整份配置），按钮却只长在上面那张卡的底部，在下面填完地址与密钥很容易以为这模块没有保存入口。现抽出共用的 saveBackupSettings()，两张卡各点各的、结果各回各的消息区，测试连接的输出也不会再被保存结果顶掉。纯前端改动，后端与配置格式不变。本版一并包含 v1.2.5–v1.2.8 的全部改动：备份支持对象存储（S3 兼容，only/both 两种落点，云端与本地列表合并）；备份目录挂在已断开的 WebDAV / NFS / SMB 上时不再刷屏报错、也不再因为 stat 挂住而拖死整个应用（每次目录探测限时 3 秒）；Secret Key 改为明文输入框便于核对。",
+          "updated_at": "2026-12-01T23:28:00+08:00",
+          "packages": {
+            "all": {
+              "download_url": "https://github.com/st1341815/EasyNVR-RecordAlert/releases/download/v1.2.9/EasyNVR-RecordAlert-1.2.9.fpk",
+              "sha256": "da22c8d90b54502df8f5522361275bfecac2e859869ab4bc1fa02b4919fe2949",
+              "size": 138901
+            }
+          }
+        },
         "1.2.4": {
           "changelog": "日志改为按时间倒序（最新在最上）：原来日志页沿用文件原样，尾部 N 行按写入顺序铺进 pre，最新一条压在最底下，而 pre 的滚动位置默认在顶部——打开日志页第一眼永远落在几百行之前，想看刚才那一下报了什么得先滚到底。现在后端 tail_log 按「记录」为单位倒排：用行首 YYYY-MM-DD HH:MM:SS 切块、反转块序、块内顺序原样保留（逐行 [::-1] 会把异常栈翻成栈顶在下，比正序更难读）；行数口径不变，从文件末尾往前整块收，n 比单条记录还小时至少给完整一条，需要原文时传 reverse=False。前端读完 scrollTop 归零，并在页面上注明倒序口径。自检 459 → 473 项。",
           "updated_at": "2026-11-11T09:39:00+08:00",

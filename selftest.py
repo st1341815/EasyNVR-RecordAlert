@@ -901,6 +901,8 @@ def test_stats():
         eq(hb["cells"][3][3], 1.0, "统计：分块热力图 3 天前 3 点录满")
         eq(r["heat"]["cells"], hb["cells"],
            "统计：单通道时汇总格 = 该通道自己（汇总由分块同格取平均得出）")
+        eq(r["bars_by_channel"][0]["bars"], r["bars"],
+           "统计：单通道时汇总柱 = 该通道自己")
         eq(sum(b["files"] for b in r["bars"]), 180, "统计：柱状图文件数与总数一致")
         eq(sum(b["files"] for b in r["bars"]), 180, "统计：柱状图文件数按同一套桶归集")
 
@@ -992,6 +994,17 @@ def test_stats():
             eq(hc["MCAM0000000B"][3][1], 0.0, "统计：B 通道 1 点没录（不被 A 补齐）")
             eq(rm["heat"]["cells"][3][0], 1.0, "统计：汇总 0 点 = 两个通道都满")
             eq(rm["heat"]["cells"][3][1], 0.5, "统计：汇总 1 点 = 两通道同格平均 50%")
+
+            # v1.4.0：在线率柱状图同样按通道给一份（多日视图的桶是「天」）
+            eq(len(rm["bars_by_channel"]), 2, "统计：两个通道 = 两张在线率图")
+            bb = {b["channel"]: b["bars"] for b in rm["bars_by_channel"]}
+            eq(bb["MCAM0000000A"][3]["online_sec"], 7200,
+               "统计：A 通道当天在线 2 小时（分块柱不被别人摊平）")
+            eq(bb["MCAM0000000B"][3]["online_sec"], 3600,
+               "统计：B 通道当天在线 1 小时")
+            eq(rm["bars"][3]["online_sec"], 5400,
+               "统计：汇总柱 = 两通道当天在线时长平均")
+            eq(rm["bars"][3]["files"], 180, "统计：汇总柱的文件数仍是全通道之和")
         finally:
             shutil.rmtree(root_m, ignore_errors=True)
 
@@ -1269,14 +1282,24 @@ def test_ui_shell():
 
     # ⑥ v1.3.0：覆盖热力图按通道展示（多日视图每通道一块 + 按通道/汇总切换）
     ok("heat.by_channel" in html, "UI：前端读 heat.by_channel（每通道一份热力图）")
-    ok("function heatMode(" in html, "UI：热力图口径切换函数在")
     ok('data-mode="channel"' in html and 'data-mode="sum"' in html,
        "UI：「按通道」「汇总」两个口径按钮都在")
-    ok(".heatgrps{" in html and "grid-template-columns:repeat(auto-fit" in html,
+    ok(".heatgrps, .chartgrps{" in html and "grid-template-columns:repeat(auto-fit" in html,
        "UI：分块容器用 auto-fit 网格（宽屏并排、手机单列）")
     ok("table-layout:fixed" in html,
        "UI：分块表强制均分列宽（24 列不会撑出横向滚动条）")
     ok("function cellsAvg(" in html, "UI：分块标题上的平均覆盖率有独立算法")
+
+    # ⑦ v1.4.0：去掉「录像文件数」柱状图；在线率柱状图也按通道分块
+    ok('id="statCount"' not in html, "UI：「录像文件数」柱状图已删除")
+    ok("bars_by_channel" in html, "UI：前端读 bars_by_channel（每通道一份在线率）")
+    ok("function pctChart(" in html, "UI：在线率按通道分块的渲染函数在")
+    ok("function barsAvg(" in html, "UI：分块标题上的平均在线率按秒加权")
+    ok("function chartMode(" in html and "function chartChips(" in html,
+       "UI：口径开关同时管柱状图与热力图")
+    ok('id="statMode"' in html, "UI：口径开关挂在在线率标题行（两图共用）")
+    ok("heatMode(" not in html, "UI：旧的 heatMode 入口已清理（不留两套开关）")
+    ok("--bar2" not in html, "UI：文件数柱状图专用的 --bar2 变量已清理")
 
 
 def test_log_reverse():

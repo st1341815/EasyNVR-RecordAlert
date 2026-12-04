@@ -26,7 +26,6 @@
     --surface:#ffffff; --surface-2:#f7f5f0; --hover:#f3f0e9;
     --line-soft:#f0ece3; --line-soft2:#f4f1ea; --track:#eeeae1;
     --ok-line:#cfe2d6; --warn-line:#eeddb4; --danger-line:#efd2cd;
-    --bar2:#8fb3a3;
     --heat-0:#f2efe8; --heat-1:#dfe8e2; --heat-2:#c2d8cc;
     --heat-3:#9dc4b2; --heat-4:#6fa48f; --heat-5:#3f6f5f;
     --pre-bg:#26292e; --pre-ink:#e6e3dc;
@@ -45,7 +44,6 @@
     --surface:#1e232b; --surface-2:#22282f; --hover:#262d36;
     --line-soft:#222831; --line-soft2:#232a33; --track:#2a323b;
     --ok-line:#25503a; --warn-line:#4a3c20; --danger-line:#4d2b26;
-    --bar2:#4a7d68;
     --heat-0:#1b2128; --heat-1:#1f332a; --heat-2:#27473a;
     --heat-3:#33604d; --heat-4:#417a61; --heat-5:#4f9d80;
     --pre-bg:#0b0e12; --pre-ink:#cfd6df;
@@ -209,16 +207,18 @@
   .kpi b em{font-style:normal;font-size:11.5px;color:var(--muted);font-weight:500}
   .chart{overflow-x:auto;-webkit-overflow-scrolling:touch;padding-bottom:2px}
   /* 每根柱在自己的槽里居中：7 天时柱宽 44px 均匀散开，30 天时自动收窄 */
-  .cols{display:flex;align-items:flex-end;gap:4px;height:92px;min-width:100%}
-  .col{flex:1 1 0;min-width:10px;height:100%;display:flex;align-items:flex-end;
+  /* gap 3 + 槽宽下限 8：30 天 × 3 个通道分块时，每块 ~330px 正好塞下 30 根柱
+     （30×11=330）。原来 10+4=14 会撑到 420，三块各拖一条横向滚动条。 */
+  .cols{display:flex;align-items:flex-end;gap:3px;height:92px;min-width:100%}
+  .col{flex:1 1 0;min-width:8px;height:100%;display:flex;align-items:flex-end;
        justify-content:center}
   .bar{width:78%;max-width:44px;height:100%;background:var(--track);border-radius:4px 4px 2px 2px;
        display:flex;align-items:flex-end;overflow:hidden}
   .bar i{display:block;width:100%;background:var(--brand);border-radius:2px;
          transform-origin:bottom}
   .bar.empty{background:var(--surface-2)}
-  .xlabels{display:flex;gap:4px;margin-top:5px;min-width:100%}
-  .xlabels span{flex:1 1 0;min-width:10px;text-align:center;font-size:10px;
+  .xlabels{display:flex;gap:3px;margin-top:5px;min-width:100%}
+  .xlabels span{flex:1 1 0;min-width:8px;text-align:center;font-size:10px;
                 color:var(--muted);white-space:nowrap;overflow:hidden}
   .xlabels span.blank{color:transparent}
   .legend{display:flex;gap:14px;font-size:12px;color:var(--muted);margin-bottom:8px;
@@ -236,23 +236,24 @@
   table.heat th.rowh{text-align:right;padding-right:6px;width:1%}
   table.heat td{height:var(--heat-h,20px);padding:0;border:0;border-radius:3px;
                 background:var(--track)}
-  /* 多日视图按通道分块（v1.3.0）：每个通道一张 天×小时 表。
-     宽屏 auto-fit 并排两三块，10 个通道不至于拉成一屏一张表；手机单列。 */
-  .heatgrps{display:grid;grid-template-columns:repeat(auto-fit,minmax(290px,1fr));
+  /* 按通道分块（v1.3.0 热力图 / v1.4.0 在线率柱状图共用同一套网格语言）：
+     每个通道一块，宽屏 auto-fit 并排两三块，10 个通道不至于拉成一屏一块；手机单列。 */
+  .heatgrps, .chartgrps{display:grid;
+            grid-template-columns:repeat(auto-fit,minmax(290px,1fr));
             gap:14px 16px;margin-top:2px}
-  .heatgrp{min-width:0}
+  .heatgrp, .chartgrp{min-width:0}
   /* 分块后每块只有 ~330px，24 小时列必须强制均分：th 自带 padding 与字宽
      会把表撑到 500px+，每块都拖出一条横向滚动条。table-layout:fixed 下
      列宽由首行 th 均分，格子跟着块宽自适应。 */
   .heatgrps table.heat{table-layout:fixed;border-spacing:1px}
   .heatgrps table.heat th{padding:0;font-size:10.5px;overflow:hidden}
   .heatgrps table.heat th.rowh{width:34px;padding-right:3px;font-size:10.5px}
-  .heatgrp-hd{display:flex;align-items:baseline;gap:7px;font-size:12.5px;
-              font-weight:600;margin-bottom:5px;white-space:nowrap}
-  .heatgrp-hd .nm{overflow:hidden;text-overflow:ellipsis;min-width:0}
-  .heatgrp-hd .v{flex:0 0 auto;font-size:11.5px;font-weight:500;color:var(--muted);
-                 font-variant-numeric:tabular-nums}
-  .hchips{display:flex;gap:6px;flex-wrap:wrap;margin:0 0 10px}
+  .grp-hd{display:flex;align-items:baseline;gap:7px;font-size:12.5px;
+          font-weight:600;margin-bottom:5px;white-space:nowrap}
+  .grp-hd .nm{overflow:hidden;text-overflow:ellipsis;min-width:0}
+  .grp-hd .v{flex:0 0 auto;font-size:11.5px;font-weight:500;color:var(--muted);
+             font-variant-numeric:tabular-nums}
+  .hchips{display:flex;gap:6px;flex-wrap:wrap;margin:0}
   .hchips button{font:inherit;font-size:12px;line-height:1.5;padding:2px 10px;
                  border-radius:999px;border:1px solid var(--line);
                  background:transparent;color:var(--muted);cursor:pointer;
@@ -382,8 +383,9 @@
     table.heat th{font-size:8.5px;padding:0 1px}
     table.heat th.rowh{padding-right:3px;max-width:44px;overflow:hidden;width:auto}
     table.heat td{width:9px;height:9px;border-radius:2px}
-    /* 按通道分块（v1.3.0）：块宽只有 ~332px，24 列再按桌面字号排就挤成一团 */
-    .heatgrps{gap:12px}
+    /* 按通道分块（v1.3.0 热力图 / v1.4.0 柱状图）：块宽只有 ~332px，
+       24 列再按桌面字号排就挤成一团 */
+    .heatgrps, .chartgrps{gap:12px}
     .heatgrps table.heat th{font-size:8.5px}
     .heatgrps table.heat th.rowh{width:30px;font-size:8.5px}
     /* 汇总 / 单日那张大表也要整屏放下：th 左右 padding 各 1px 看着不多，
@@ -467,12 +469,11 @@
 
   <div class="card">
     <div class="subcard">
-      <h3 id="statPctTitle">在线率</h3>
+      <div class="flex-between">
+        <h3 id="statPctTitle">在线率</h3>
+        <div id="statMode"></div>
+      </div>
       <div id="statPct"></div>
-    </div>
-    <div class="subcard">
-      <h3>录像文件数</h3>
-      <div id="statCount"></div>
     </div>
     <div class="subcard">
       <h3>录像覆盖热力图</h3>
@@ -490,9 +491,10 @@
       · <b>不需要额外采集</b>：每个录像文件的修改时间就是「那一刻在录」的证据，统计直接从磁盘反推，
       所以升级完马上能看到历史，也不新增数据库、不占空间。<br>
       · <b>在线</b> = 相邻录像间隔不超过 5 分钟（与「通道状态」的在线时长同一口径）；<b>闲置</b> = 窗口时长 − 在线时长。<br>
-      · 热力图是<b>每格在该小时内的录像覆盖比例</b>：100% = 整小时都在录，空白 = 那一小时没录像。
-      单日视图的行是通道；多日视图默认<b>每个通道一块</b>（行 = 日期、列 = 小时），
-      切「汇总」则看所有通道同格平均 —— 一个通道整体掉线会被其他通道摊平，所以默认按通道。<br>
+      · <b>在线率与热力图默认每个通道一块</b>：柱状图按通道各画一张，热力图单日是「行 = 通道」、
+      多日每个通道一块（行 = 日期、列 = 小时）。切「汇总」则看所有通道平均 ——
+      一个通道整体掉线会被其他通道摊平，所以默认按通道。<br>
+      · 热力图每格是<b>该小时内的录像覆盖比例</b>：100% = 整小时都在录，空白 = 那一小时没录像。<br>
       · 汇总一律取<b>每通道平均</b>——否则 10 个通道的「每日在线」会被叠加成 240 小时。
     </div>
   </div>
@@ -1741,9 +1743,15 @@ $('btnDoctor').onclick = async () => {
 /* ══════════════════ 统计（v1.0.18） ══════════════════ */
 
 let statRange = '7d';
-/* 热力图口径（v1.3.0）：多日视图默认「按通道」；LAST_STATS 是最近一次 stats 结果，
-   切换口径时直接拿它重渲染，不再打一次后端（15 秒轮询会顺手刷新这份缓存）。 */
-let HEAT_MODE = 'channel';
+/* 图表口径（v1.4.0）：在线率柱状图与覆盖热力图共用「按通道 / 汇总」一个开关。
+   LAST_STATS 是最近一次 stats 结果，切换口径时直接拿它重渲染，不再打一次后端
+   （15 秒轮询会顺手刷新这份缓存）。 */
+/* 口径记在 localStorage（跟 erm.page / erm.theme 一路）：默认「按通道」，
+   用户切过「汇总」就记住，刷新不用重新点。 */
+let CHART_MODE = (() => {
+  try { return localStorage.getItem('erm.chartMode') === 'sum' ? 'sum' : 'channel'; }
+  catch (e) { return 'channel'; }
+})();
 let LAST_STATS = null;
 const STAT_EMPTY = '<div class="empty">—</div>';
 
@@ -1754,32 +1762,52 @@ function kpi(k, v, unit){
 
 function clampPct(x){ return Math.max(0, Math.min(100, Number(x) || 0)); }
 
-/* 柱状图：pct = 在线率（0-100 堆叠），count = 录像文件数（自适应高度）。
-   两张图的 flex 规则完全一致 → 横轴天然对齐。 */
-function barChart(bars, mode){
+/* 柱状图：每根柱 = 该桶的在线率（0–100 堆叠，绿色部分）。
+   v1.4.0 去掉了「录像文件数」那张图 —— 文件数在 KPI 与通道对比里都有，
+   单独一张高度自适应的柱状图既不好比、又和在线率抢同一块版面。
+   files 字段仍在：只用来判断这一桶有没有录像（没有就画灰底）。 */
+function barChart(bars){
   if (!bars || !bars.length) return '<div class="empty">没有数据</div>';
   const n = bars.length;
   const skip = Math.max(1, Math.ceil(n / 12));       // 标签抽稀，避免挤成一团
-  let maxFiles = 1;
-  for (const b of bars) maxFiles = Math.max(maxFiles, b.files || 0);
   let cols = '', xl = '';
   bars.forEach((b, i) => {
     const p = clampPct(b.online_pct);
     const tip = b.label + '：在线率 ' + p.toFixed(1) + '%，' + (b.files || 0) + ' 个文件';
-    if (mode === 'pct') {
-      cols += '<div class="col" title="' + esc(tip) + '"><div class="bar">' +
-              '<i style="height:' + p.toFixed(1) + '%"></i></div></div>';
-    } else {
-      const h = (b.files || 0) / maxFiles * 100;
-      cols += '<div class="col" title="' + esc(tip) + '"><div class="bar' +
-              ((b.files || 0) ? '' : ' empty') + '">' +
-              '<i style="height:' + h.toFixed(1) + '%;background:var(--bar2)"></i></div></div>';
-    }
+    cols += '<div class="col" title="' + esc(tip) + '"><div class="bar' +
+            ((b.files || 0) ? '' : ' empty') + '">' +
+            '<i style="height:' + p.toFixed(1) + '%"></i></div></div>';
     const show = (i % skip === 0) || i === n - 1;
     xl += '<span class="' + (show ? '' : 'blank') + '">' + esc(b.label) + '</span>';
   });
   return '<div class="chart"><div class="cols">' + cols + '</div>' +
          '<div class="xlabels">' + xl + '</div></div>';
+}
+
+/* 一组柱子的平均在线率（按秒加权，不是把百分比再平均）：
+   今天只走到当前小时，按百分比平均会让「已过去的小时」权重偏大。 */
+function barsAvg(bars){
+  let on = 0, tot = 0;
+  for (const b of (bars || [])) { on += b.online_sec || 0; tot += b.bucket_sec || 0; }
+  return tot ? 100 * on / tot : null;
+}
+
+/* 在线率图（v1.4.0）：默认每通道一张，与热力图同口径、同分块顺序。
+   汇总口径用后端算好的 d.bars（每通道平均），两者都来自同一次 stats 请求。 */
+function pctChart(d){
+  const groups = d.bars_by_channel || [];
+  if (!groups.length) return barChart(d.bars);
+  if (CHART_MODE === 'sum') return barChart(d.bars);
+  return '<div class="chartgrps">' + groups.map(g => {
+    const avg = barsAvg(g.bars);
+    const sub = g.missing ? '目录不存在'
+              : (avg == null ? '' : '平均 ' + avg.toFixed(1) + '%');
+    return '<div class="chartgrp"><div class="grp-hd">' +
+           '<span class="nm" title="' + esc(g.channel || '') + '">' +
+           esc(g.label || g.channel) + '</span>' +
+           (sub ? '<span class="v">' + esc(sub) + '</span>' : '') + '</div>' +
+           barChart(g.bars) + '</div>';
+  }).join('') + '</div>';
 }
 
 /* 热力图色阶：0 → 浅灰，1 → 品牌绿。null 表示"还没走到的小时"，留空。 */
@@ -1807,20 +1835,10 @@ function heatTable(heat){
           '<i style="background:var(--heat-2)"></i>一半</span><span>' +
           '<i style="background:var(--heat-5)"></i>整小时</span></div>';
 
-  /* 单日视图的行本来就是通道，天然「按通道」；多日视图才有切换的必要：
+  /* 口径开关只有一个，放在「在线率」那张图的标题行（#statMode），两张图共用：
      channel = 每通道一块（行=日期，列=小时），sum = 所有通道同格取平均。
      两份数据都在同一次 stats 请求里，切换纯前端、不重新请求。 */
-  const byCh = groups.length > 0;
-  if (byCh) {
-    h += '<div class="hchips">' +
-         '<button type="button" data-mode="channel"' +
-         (HEAT_MODE === 'channel' ? ' class="on"' : '') +
-         ' onclick="heatMode(this)">按通道</button>' +
-         '<button type="button" data-mode="sum"' +
-         (HEAT_MODE === 'sum' ? ' class="on"' : '') +
-         ' onclick="heatMode(this)">汇总</button></div>';
-  }
-  if (byCh && HEAT_MODE === 'channel') {
+  if (groups.length && CHART_MODE === 'channel') {
     h += '<div class="heatgrps">';
     for (const g of groups) {
       const avg = cellsAvg(g.cells);
@@ -1835,11 +1853,11 @@ function heatTable(heat){
   return h + heatBlock(rows, cols, cells, '', '', rowH);
 }
 
-/* 一张热力表格。title 为空就不画分组头（单日视图 / 汇总视图共用）。 */
+/* 一张热力表格。title 为空就不画分组头（汇总视图用）。 */
 function heatBlock(rows, cols, cells, title, sub, rowH){
   let h = '';
   if (title) {
-    h += '<div class="heatgrp-hd"><span class="nm" title="' + esc(title) + '">' +
+    h += '<div class="grp-hd"><span class="nm" title="' + esc(title) + '">' +
          esc(title) + '</span>' +
          (sub ? '<span class="v">' + esc(sub) + '</span>' : '') + '</div>';
   }
@@ -1870,9 +1888,22 @@ function cellsAvg(cells){
   return n ? s / n : null;
 }
 
-function heatMode(btn){
-  HEAT_MODE = (btn.dataset.mode === 'sum') ? 'sum' : 'channel';
+/* 口径开关（v1.4.0）：在线率柱状图与覆盖热力图共用，切换后两张图一起换口径。
+   纯前端重渲染 —— 两份数据都在最近一次 stats 结果里，不再打后端。 */
+function chartMode(btn){
+  CHART_MODE = (btn.dataset.mode === 'sum') ? 'sum' : 'channel';
+  try { localStorage.setItem('erm.chartMode', CHART_MODE); } catch (e) {}
   if (LAST_STATS) renderStats(LAST_STATS);
+}
+
+function chartChips(d){
+  if (!(d.bars_by_channel || []).length) return '';
+  const on = k => (CHART_MODE === k ? ' class="on"' : '');
+  return '<div class="hchips">' +
+    '<button type="button" data-mode="channel"' + on('channel') +
+    ' onclick="chartMode(this)">按通道</button>' +
+    '<button type="button" data-mode="sum"' + on('sum') +
+    ' onclick="chartMode(this)">汇总</button></div>';
 }
 
 function chanBars(list){
@@ -1995,7 +2026,7 @@ function gapList(d){
 }
 
 function renderStats(d){
-  LAST_STATS = d;                     /* 热力图口径切换要用，见 heatMode() */
+  LAST_STATS = d;                     /* 口径切换要用，见 chartMode() */
   const s = d.summary || {};
   $('statSpan').textContent = d.error ? ('⚠ ' + d.error) :
     (d.range_label + '：' + String(d.start_str || '').slice(5, 16) + ' → ' +
@@ -2004,8 +2035,9 @@ function renderStats(d){
 
   if (d.error && !(d.channels || []).length) {
     $('statKpis').innerHTML = '';
-    ['statPct', 'statCount', 'statHeat', 'statChans', 'statGaps']
+    ['statPct', 'statHeat', 'statChans', 'statGaps']
       .forEach(id => { $(id).innerHTML = STAT_EMPTY; });
+    $('statMode').innerHTML = '';
     return;
   }
 
@@ -2018,11 +2050,11 @@ function renderStats(d){
     kpi('最长断流', s.longest_gap_str || '无', '');
 
   $('statPctTitle').textContent = d.single_day ? '每小时在线率' : '每日在线率';
+  $('statMode').innerHTML = chartChips(d);   /* 与热力图共用的口径开关 */
   $('statPct').innerHTML =
     '<div class="legend"><span><i style="background:var(--brand)"></i>在线</span>' +
     '<span><i style="background:var(--track)"></i>闲置</span></div>' +
-    barChart(d.bars, 'pct');
-  $('statCount').innerHTML = barChart(d.bars, 'count');
+    pctChart(d);
   $('statHeat').innerHTML = heatTable(d.heat);
   $('statChans').innerHTML = chanBars(d.channels || []);
   $('statGaps').innerHTML = gapList(d);

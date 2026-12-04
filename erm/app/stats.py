@@ -264,6 +264,40 @@ def bucket_seconds(intervals, start, end):
     return out
 
 
+def _bars_of(r, start, end, n_buckets, day_labels, single_day):
+    """单个通道的桶序列：单日 = 小时桶，多日 = 天桶。
+
+    汇总柱（所有通道平均）与分块柱（每通道一张图）都从这里出 —— 一处算完两处用，
+    两条口径不会走偏。files 保留只为一件事：判断这一桶到底有没有录像（柱子画灰）。
+    文件数柱状图在 v1.4.0 已去掉，但 files 仍是最便宜的「空桶」信号。
+    """
+    bars = []
+    if single_day:
+        for i in range(n_buckets):
+            bars.append({"label": "%02d" % i,
+                         "online_sec": r["buckets"].get(i, 0),
+                         "bucket_sec": bucket_len(start, end, i), "files": 0})
+    else:
+        for d in range(len(day_labels)):
+            # 今天只走到 now：分母不能按 86400 算，否则在线率会被压到 40%
+            bars.append({
+                "label": day_labels[d][5:],
+                "online_sec": sum(v for i, v in r["buckets"].items() if i // 24 == d),
+                "bucket_sec": sum(bucket_len(start, end, i)
+                                  for i in range(d * 24,
+                                                 min((d + 1) * 24, n_buckets))),
+                "files": 0})
+    for m in r["_mts"]:
+        i = max(0, (m - start) // 3600)
+        key = i if single_day else i // 24
+        if 0 <= key < len(bars):
+            bars[key]["files"] += 1
+    for b in bars:
+        b["online_pct"] = round(100.0 * b["online_sec"] / max(1, b["bucket_sec"]), 1)
+        b["idle_sec"] = max(0, b["bucket_sec"] - b["online_sec"])
+    return bars
+
+
 def gaps_of(mts, start, end, min_gap=MIN_GAP_REPORT):
     """窗口内的断流区间 [(from_ts, to_ts)]：相邻两个录像之间 > min_gap。
 
@@ -388,29 +422,19 @@ def build(cfg, range_key=DEFAULT_RANGE, now=None):
     total_online = sum(r["online_sec"] for r in rows)
 
     # ---- 时间轴（多日 → 按天；单日 → 按小时）----
-    # bars[i] 的 online_sec 是「每通道平均」，否则 10 个通道的"每日在线"会变成 240 小时。
+    # 每个通道各算一份（v1.4.0：在线率柱状图也按通道展示），汇总柱取同 index 平均 ——
+    # 否则 10 个通道的"每日在线"会变成 240 小时。分块柱与汇总柱共用 _bars_of 一处口径。
+    per_ch = [(r, _bars_of(r, start, end, n_buckets, win["day_labels"],
+                           win["single_day"])) for r in rows]
     bars = []
-    if win["single_day"]:
-        for i in range(n_buckets):
-            sec = sum(r["buckets"].get(i, 0) for r in rows)
-            bars.append({"label": "%02d" % i, "online_sec": sec // n_ch,
-                         "bucket_sec": bucket_len(start, end, i), "files": 0})
-    else:
-        for d in range(len(win["day_labels"])):
-            sec = sum(v for r in rows for i, v in r["buckets"].items() if i // 24 == d)
-            # 今天只走到 now：分母不能按 86400 算，否则在线率会被压到 40%
-            dsec = sum(bucket_len(start, end, i)
-                       for i in range(d * 24, min((d + 1) * 24, n_buckets)))
-            bars.append({"label": win["day_labels"][d][5:], "online_sec": sec // n_ch,
-                         "bucket_sec": dsec, "files": 0})
-
-    # 文件数按同一套桶口径归桶，保证两张图的横轴严格对齐
-    for r in rows:
-        for m in r["_mts"]:
-            i = max(0, (m - start) // 3600)
-            key = i if win["single_day"] else i // 24
-            if 0 <= key < len(bars):
-                bars[key]["files"] += 1
+    for idx in range(len(per_ch[0][1]) if per_ch else 0):
+        src = per_ch[0][1][idx]
+        bars.append({
+            "label": src["label"],
+            "online_sec": sum(b[idx]["online_sec"] for _, b in per_ch) // n_ch,
+            "bucket_sec": src["bucket_sec"],
+            "files": sum(b[idx]["files"] for _, b in per_ch),
+        })
     for b in bars:
         b["online_pct"] = round(100.0 * b["online_sec"] / max(1, b["bucket_sec"]), 1)
         b["idle_sec"] = max(0, b["bucket_sec"] - b["online_sec"])
@@ -508,6 +532,11 @@ def build(cfg, range_key=DEFAULT_RANGE, now=None):
     } for r in rows]
 
     result["bars"] = bars
+    # 每通道一张柱状图（v1.4.0）：与 heat.by_channel 对称，前端按通道分块画
+    result["bars_by_channel"] = [{
+        "channel": r["channel"], "label": r["label"], "missing": r["missing"],
+        "bars": b,
+    } for r, b in per_ch]
     result["heat"] = heat
     result["gaps"] = gap_items[:GAP_LIMIT]
     result["gap_total"] = gap_counts["all"]

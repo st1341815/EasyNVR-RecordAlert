@@ -21,6 +21,7 @@ import monitor as M           # noqa: E402
 import stats                  # noqa: E402
 
 OUT = Path("/tmp/fixture_gaps.json")
+OUT_HEAT = Path("/tmp/fixture_heat.json")
 
 
 def mkfile(root, cam, prof, day, name, mtime):
@@ -49,8 +50,14 @@ def main():
     stats.clear_cache()
     d = stats.build(cfg, "today")
     OUT.write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
+    # v1.3.0：多日视图的 heat.by_channel 也要真数据才能测分块渲染
+    d7 = stats.build(cfg, "7d")
+    OUT_HEAT.write_text(json.dumps(d7, ensure_ascii=False), encoding="utf-8")
     print("wrote %s  (%d 段 断流, %d 条通道)" %
           (OUT, len(d["gaps"]), len(d["channels"])))
+    print("wrote %s  (%d 块热力图, 每块 %d 行)" %
+          (OUT_HEAT, len(d7["heat"].get("by_channel") or []),
+           len(d7["heat"]["rows"])))
     shutil.rmtree(root, ignore_errors=True)
 
 

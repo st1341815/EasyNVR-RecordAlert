@@ -12,5 +12,7 @@ venv/
 .env
 *.log
 /tmp/
+# 本地 UI 截图（devtests 的 CDP 脚本产物，不入库）
+tmp_shots/
 # 发布前从真机捞回来的 config.json 快照（含 webhook / 授权码），绝不入库
 backups/

@@ -236,6 +236,28 @@
   table.heat th.rowh{text-align:right;padding-right:6px;width:1%}
   table.heat td{height:var(--heat-h,20px);padding:0;border:0;border-radius:3px;
                 background:var(--track)}
+  /* 多日视图按通道分块（v1.3.0）：每个通道一张 天×小时 表。
+     宽屏 auto-fit 并排两三块，10 个通道不至于拉成一屏一张表；手机单列。 */
+  .heatgrps{display:grid;grid-template-columns:repeat(auto-fit,minmax(290px,1fr));
+            gap:14px 16px;margin-top:2px}
+  .heatgrp{min-width:0}
+  /* 分块后每块只有 ~330px，24 小时列必须强制均分：th 自带 padding 与字宽
+     会把表撑到 500px+，每块都拖出一条横向滚动条。table-layout:fixed 下
+     列宽由首行 th 均分，格子跟着块宽自适应。 */
+  .heatgrps table.heat{table-layout:fixed;border-spacing:1px}
+  .heatgrps table.heat th{padding:0;font-size:10.5px;overflow:hidden}
+  .heatgrps table.heat th.rowh{width:34px;padding-right:3px;font-size:10.5px}
+  .heatgrp-hd{display:flex;align-items:baseline;gap:7px;font-size:12.5px;
+              font-weight:600;margin-bottom:5px;white-space:nowrap}
+  .heatgrp-hd .nm{overflow:hidden;text-overflow:ellipsis;min-width:0}
+  .heatgrp-hd .v{flex:0 0 auto;font-size:11.5px;font-weight:500;color:var(--muted);
+                 font-variant-numeric:tabular-nums}
+  .hchips{display:flex;gap:6px;flex-wrap:wrap;margin:0 0 10px}
+  .hchips button{font:inherit;font-size:12px;line-height:1.5;padding:2px 10px;
+                 border-radius:999px;border:1px solid var(--line);
+                 background:transparent;color:var(--muted);cursor:pointer;
+                 white-space:nowrap}
+  .hchips button.on{background:var(--brand);border-color:var(--brand);color:#fff}
   .chrow{display:flex;align-items:center;gap:9px;padding:5px 0;font-size:13px}
   .chrow .nm{flex:0 0 104px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .chrow .track{flex:1 1 auto;height:12px;background:var(--track);border-radius:999px;
@@ -360,6 +382,13 @@
     table.heat th{font-size:8.5px;padding:0 1px}
     table.heat th.rowh{padding-right:3px;max-width:44px;overflow:hidden;width:auto}
     table.heat td{width:9px;height:9px;border-radius:2px}
+    /* 按通道分块（v1.3.0）：块宽只有 ~332px，24 列再按桌面字号排就挤成一团 */
+    .heatgrps{gap:12px}
+    .heatgrps table.heat th{font-size:8.5px}
+    .heatgrps table.heat th.rowh{width:30px;font-size:8.5px}
+    /* 汇总 / 单日那张大表也要整屏放下：th 左右 padding 各 1px 看着不多，
+       24 列加起来就是 48px，加上行标题列正好把表顶出屏幕（实测 342 > 332）。 */
+    table.heat th{padding:0}
     /* 顶栏在手机上从 grid 切回 flex，才能 wrap 成两行 */
     .bar-inner{display:flex;flex-wrap:wrap}
     .brand{flex:1 1 auto;flex-wrap:wrap;gap:6px;row-gap:2px}
@@ -462,7 +491,8 @@
       所以升级完马上能看到历史，也不新增数据库、不占空间。<br>
       · <b>在线</b> = 相邻录像间隔不超过 5 分钟（与「通道状态」的在线时长同一口径）；<b>闲置</b> = 窗口时长 − 在线时长。<br>
       · 热力图是<b>每格在该小时内的录像覆盖比例</b>：100% = 整小时都在录，空白 = 那一小时没录像。
-      单日视图的行是通道，多日视图的行是日期。<br>
+      单日视图的行是通道；多日视图默认<b>每个通道一块</b>（行 = 日期、列 = 小时），
+      切「汇总」则看所有通道同格平均 —— 一个通道整体掉线会被其他通道摊平，所以默认按通道。<br>
       · 汇总一律取<b>每通道平均</b>——否则 10 个通道的「每日在线」会被叠加成 240 小时。
     </div>
   </div>
@@ -1711,6 +1741,10 @@ $('btnDoctor').onclick = async () => {
 /* ══════════════════ 统计（v1.0.18） ══════════════════ */
 
 let statRange = '7d';
+/* 热力图口径（v1.3.0）：多日视图默认「按通道」；LAST_STATS 是最近一次 stats 结果，
+   切换口径时直接拿它重渲染，不再打一次后端（15 秒轮询会顺手刷新这份缓存）。 */
+let HEAT_MODE = 'channel';
+let LAST_STATS = null;
 const STAT_EMPTY = '<div class="empty">—</div>';
 
 function kpi(k, v, unit){
@@ -1763,6 +1797,7 @@ function heatTable(heat){
   const rows = (heat && heat.rows) || [];
   const cols = (heat && heat.cols) || [];
   const cells = (heat && heat.cells) || [];
+  const groups = (heat && heat.by_channel) || [];
   if (!rows.length) return '<div class="empty">没有数据</div>';
   // 表格现在铺满卡片宽度，格子会被拉得很宽；行少的时候（单日视图只有几个通道）
   // 固定 20px 高会变成扁长条，所以按行数调高度：行越多越矮，保证整块别太长。
@@ -1770,9 +1805,46 @@ function heatTable(heat){
   let h = '<div class="legend"><span>' +
           '<i style="background:var(--heat-0)"></i>无录像</span><span>' +
           '<i style="background:var(--heat-2)"></i>一半</span><span>' +
-          '<i style="background:var(--heat-5)"></i>整小时</span></div>' +
-          '<div class="heatwrap"><table class="heat" style="--heat-h:' + rowH + 'px">' +
-          '<thead><tr><th class="rowh"></th>';
+          '<i style="background:var(--heat-5)"></i>整小时</span></div>';
+
+  /* 单日视图的行本来就是通道，天然「按通道」；多日视图才有切换的必要：
+     channel = 每通道一块（行=日期，列=小时），sum = 所有通道同格取平均。
+     两份数据都在同一次 stats 请求里，切换纯前端、不重新请求。 */
+  const byCh = groups.length > 0;
+  if (byCh) {
+    h += '<div class="hchips">' +
+         '<button type="button" data-mode="channel"' +
+         (HEAT_MODE === 'channel' ? ' class="on"' : '') +
+         ' onclick="heatMode(this)">按通道</button>' +
+         '<button type="button" data-mode="sum"' +
+         (HEAT_MODE === 'sum' ? ' class="on"' : '') +
+         ' onclick="heatMode(this)">汇总</button></div>';
+  }
+  if (byCh && HEAT_MODE === 'channel') {
+    h += '<div class="heatgrps">';
+    for (const g of groups) {
+      const avg = cellsAvg(g.cells);
+      const sub = g.missing ? '目录不存在'
+                : (avg == null ? '' : '平均 ' + Math.round(avg * 100) + '%');
+      h += '<div class="heatgrp">' +
+           heatBlock(rows, cols, g.cells || [], g.label || g.channel, sub, rowH) +
+           '</div>';
+    }
+    return h + '</div>';
+  }
+  return h + heatBlock(rows, cols, cells, '', '', rowH);
+}
+
+/* 一张热力表格。title 为空就不画分组头（单日视图 / 汇总视图共用）。 */
+function heatBlock(rows, cols, cells, title, sub, rowH){
+  let h = '';
+  if (title) {
+    h += '<div class="heatgrp-hd"><span class="nm" title="' + esc(title) + '">' +
+         esc(title) + '</span>' +
+         (sub ? '<span class="v">' + esc(sub) + '</span>' : '') + '</div>';
+  }
+  h += '<div class="heatwrap"><table class="heat" style="--heat-h:' + rowH + 'px">' +
+       '<thead><tr><th class="rowh"></th>';
   for (const c of cols) h += '<th>' + esc(c) + '</th>';
   h += '</tr></thead><tbody>';
   rows.forEach((r, ri) => {
@@ -1785,6 +1857,22 @@ function heatTable(heat){
     h += '</tr>';
   });
   return h + '</tbody></table></div>';
+}
+
+/* 一组格子的平均覆盖（跳过「还没走到的小时」），用在分块标题上。 */
+function cellsAvg(cells){
+  let s = 0, n = 0;
+  for (const line of (cells || [])) {
+    for (const v of line) {
+      if (v != null) { s += v; n++; }
+    }
+  }
+  return n ? s / n : null;
+}
+
+function heatMode(btn){
+  HEAT_MODE = (btn.dataset.mode === 'sum') ? 'sum' : 'channel';
+  if (LAST_STATS) renderStats(LAST_STATS);
 }
 
 function chanBars(list){
@@ -1907,6 +1995,7 @@ function gapList(d){
 }
 
 function renderStats(d){
+  LAST_STATS = d;                     /* 热力图口径切换要用，见 heatMode() */
   const s = d.summary || {};
   $('statSpan').textContent = d.error ? ('⚠ ' + d.error) :
     (d.range_label + '：' + String(d.start_str || '').slice(5, 16) + ' → ' +

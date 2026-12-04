@@ -32,7 +32,31 @@ from urllib.parse import parse_qs, urlparse
 
 APP_NAME = "erm"
 GATEWAY_PREFIX = "/app/" + APP_NAME
-VERSION = "1.2.9"
+
+
+def _pkg_version(default="1.3.0"):
+    """版本号以包根 manifest 为准，不在代码里再存一份。
+
+    这个常量以前是手写的，于是每次发版都得记得来改 —— 漏过不止一次
+    （v1.3.0 打包时 `/health` 还报着 1.2.9，就是 build 的 import 自检抓出来的）。
+    打包后 __file__ = <包根>/app/server.py，manifest 在上一级；本地直跑
+    （run_local_ui / e2e 把 app/ 拷到临时目录）读不到才回落到 default，
+    所以 default 只在调试形态下可见，真机永远读 manifest。
+    """
+    try:
+        mp = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                          "manifest")
+        with open(mp, encoding="utf-8") as f:
+            for line in f:
+                key, _, val = line.partition("=")
+                if key.strip() == "version":
+                    return val.strip() or default
+    except OSError:
+        pass
+    return default
+
+
+VERSION = _pkg_version()
 # 请求体上限：导入备份是唯一的大请求（备份文件正常十几 KB）。
 # 超限在读完之前就拒绝，别把几百 MB 先读进内存再报错。
 MAX_BODY_BYTES = 12 * 1024 * 1024

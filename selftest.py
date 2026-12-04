@@ -889,6 +889,18 @@ def test_stats():
         eq(r["heat"]["kind"], "day", "统计：多日视图热力图按天")
         eq(len(r["heat"]["rows"]), 7, "统计：热力图 7 行")
         eq(len(r["heat"]["cols"]), 24, "统计：热力图 24 列")
+        # v1.3.0：多日视图除汇总外再给每通道一份（行=日期、列=小时），前端按通道分块画
+        eq(len(r["heat"]["by_channel"]), 1, "统计：多日视图给出每通道一份热力图")
+        hb = r["heat"]["by_channel"][0]
+        eq(hb["channel"], cam, "统计：分块热力图带通道 ID")
+        eq(hb["label"], cam, "统计：分块热力图带显示名")
+        eq(len(hb["cells"]), 7, "统计：分块热力图行数 = 天数")
+        eq(len(hb["cells"][0]), 24, "统计：分块热力图列数 = 24 小时")
+        eq(hb["cells"][3][0], 1.0, "统计：分块热力图 3 天前 0 点录满")
+        eq(hb["cells"][3][2], 0.0, "统计：分块热力图 3 天前 2 点是空的")
+        eq(hb["cells"][3][3], 1.0, "统计：分块热力图 3 天前 3 点录满")
+        eq(r["heat"]["cells"], hb["cells"],
+           "统计：单通道时汇总格 = 该通道自己（汇总由分块同格取平均得出）")
         eq(sum(b["files"] for b in r["bars"]), 180, "统计：柱状图文件数与总数一致")
         eq(sum(b["files"] for b in r["bars"]), 180, "统计：柱状图文件数按同一套桶归集")
 
@@ -951,6 +963,37 @@ def test_stats():
         eq(r2["heat"]["kind"], "channel", "统计：单日视图热力图按通道")
         eq(len(r2["heat"]["rows"]), 1, "统计：单日视图热力图行数 = 通道数")
         eq(r2["channels"][0]["online_sec"], 10800, "统计：单日视图在线时长一致")
+
+        # 多通道：分块热力图各算各的，汇总格 = 同格平均（v1.3.0）
+        # 一个通道整体掉线时，汇总会被其他通道摊平 —— 这正是要按通道分块展示的理由，
+        # 所以这里要钉住「分块不被别人污染」和「汇总确实是平均」两件事。
+        root_m = tempfile.mkdtemp(prefix="erm-stats-m-")
+        try:
+            def _mk_cam(cam_id, t0, n):
+                dd = os.path.join(root_m, cam_id, "profile_1",
+                                  base_day.strftime("%Y%m%d"))
+                os.makedirs(dd, exist_ok=True)
+                for i in range(n):
+                    t = t0 + 60 * i
+                    fp = os.path.join(dd, "%d.mp4" % t)
+                    with open(fp, "wb") as f:
+                        f.write(b"\0")
+                    os.utime(fp, (t, t))
+
+            _mk_cam("MCAM0000000A", ts0, 120)     # A：0–1 点录满
+            _mk_cam("MCAM0000000B", ts0, 60)      # B：只录 0 点
+            S.clear_cache()
+            rm = S.build(C.normalize({"record_root": root_m,
+                                      "timezone": "Asia/Shanghai"}), "7d", now=now)
+            eq(len(rm["heat"]["by_channel"]), 2, "统计：两个通道 = 两块热力图")
+            hc = {b["channel"]: b["cells"] for b in rm["heat"]["by_channel"]}
+            eq(hc["MCAM0000000A"][3][0], 1.0, "统计：A 通道 0 点录满")
+            eq(hc["MCAM0000000A"][3][1], 1.0, "统计：A 通道 1 点录满")
+            eq(hc["MCAM0000000B"][3][1], 0.0, "统计：B 通道 1 点没录（不被 A 补齐）")
+            eq(rm["heat"]["cells"][3][0], 1.0, "统计：汇总 0 点 = 两个通道都满")
+            eq(rm["heat"]["cells"][3][1], 0.5, "统计：汇总 1 点 = 两通道同格平均 50%")
+        finally:
+            shutil.rmtree(root_m, ignore_errors=True)
 
         # 别名生效
         cfg_alias = C.normalize({"record_root": root,
@@ -1156,6 +1199,27 @@ def test_alert_retry(webhook):
     eq(MockHandler.hits, 0, "静默期内不发请求")
 
 
+def test_version_single_source():
+    """v1.3.0：版本号只认包根 manifest，代码里不许再存第二份。
+
+    以前 server.py 里手写着 VERSION = "x.y.z"，每次发版都得记得改 —— 漏过不止一次。
+    这次打包时 /health 还报着上一版，是 build.sh 的 import 自检把它抓出来的。
+    这条断言盯住「别再改回手写」：源码里出现 VERSION = "<数字>" 就直接失败。
+    """
+    import re
+    src = open(os.path.join(APP, "server.py"), encoding="utf-8").read()
+    ok("VERSION = _pkg_version()" in src, "版本：server.py 的 VERSION 从 manifest 读")
+    ok(not re.search(r'^VERSION\s*=\s*["\']\d', src, re.M),
+       "版本：server.py 里没有手写的版本常量")
+
+    # 真机形态（app/ 与 manifest 同级）读到的必须与 manifest 完全一致
+    with open(os.path.join(os.path.dirname(APP), "manifest"), encoding="utf-8") as f:
+        want = [ln.partition("=")[2].strip() for ln in f
+                if ln.partition("=")[0].strip() == "version"][0]
+    import server as SV
+    eq(SV.VERSION, want, "版本：/health 报的版本 = manifest 里的版本")
+
+
 def test_ui_shell():
     """v1.0.19：顶部导航 / 亮暗双主题 / 两页结构。纯静态断言，防止改样式时把骨架改坏。"""
     html = open(os.path.join(APP, "www", "index.html"), encoding="utf-8").read()
@@ -1202,6 +1266,17 @@ def test_ui_shell():
     # ⑤ v1.2.4：日志按时间倒序（最新在最上），读完回顶
     ok("按时间倒序" in html, "UI：日志页注明倒序口径")
     ok("box.scrollTop = 0;" in html, "UI：读完日志回到顶部（最新那条可见）")
+
+    # ⑥ v1.3.0：覆盖热力图按通道展示（多日视图每通道一块 + 按通道/汇总切换）
+    ok("heat.by_channel" in html, "UI：前端读 heat.by_channel（每通道一份热力图）")
+    ok("function heatMode(" in html, "UI：热力图口径切换函数在")
+    ok('data-mode="channel"' in html and 'data-mode="sum"' in html,
+       "UI：「按通道」「汇总」两个口径按钮都在")
+    ok(".heatgrps{" in html and "grid-template-columns:repeat(auto-fit" in html,
+       "UI：分块容器用 auto-fit 网格（宽屏并排、手机单列）")
+    ok("table-layout:fixed" in html,
+       "UI：分块表强制均分列宽（24 列不会撑出横向滚动条）")
+    ok("function cellsAvg(" in html, "UI：分块标题上的平均覆盖率有独立算法")
 
 
 def test_log_reverse():
@@ -1675,6 +1750,7 @@ def main():
                    test_scan_alert_and_silence, test_daily_schedule, test_report_text,
                    test_push_plan_and_report_window, test_stats,
                    test_normalize_keeps_secret, test_ui_shell, test_log_reverse,
+                   test_version_single_source,
                    test_backup, test_backup_dir_io_guard,
                    test_uninstall_wizard, test_nvr_health):
             fn()

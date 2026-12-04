@@ -415,7 +415,12 @@ def build(cfg, range_key=DEFAULT_RANGE, now=None):
         b["online_pct"] = round(100.0 * b["online_sec"] / max(1, b["bucket_sec"]), 1)
         b["idle_sec"] = max(0, b["bucket_sec"] - b["online_sec"])
 
-    # ---- 热力图：单日 = 通道 × 小时；多日 = 天 × 小时 ----
+    # ---- 热力图：单日 = 通道 × 小时；多日 = 天 × 小时（另附每通道一份）----
+    # 单日视图的行本来就是通道，天然"按通道"。多日视图原先只给「所有通道平均」的
+    # 天 × 小时，一个通道整体掉线会被其他通道摊平 —— 所以另给 by_channel：
+    # 每通道一张天 × 小时覆盖表，前端按通道分块展示。
+    # 汇总格由 by_channel 同格取平均得出，与「Σ秒 / (桶长 × 通道数)」等价，
+    # 一处算完两处用，免得两条口径各写一遍再对不上。
     heat = {"kind": "channel" if win["single_day"] else "day", "rows": [], "cells": []}
     if win["single_day"]:
         heat["cols"] = ["%02d" % i for i in range(n_buckets)]
@@ -429,17 +434,29 @@ def build(cfg, range_key=DEFAULT_RANGE, now=None):
     else:
         heat["cols"] = ["%02d" % i for i in range(24)]
         n_days = len(win["day_labels"])
+        heat["rows"] = [win["day_labels"][d][5:] for d in range(n_days)]
+        heat["by_channel"] = []
+        for r in rows:
+            cells = []
+            for d in range(n_days):
+                line = []
+                for h in range(24):
+                    i = d * 24 + h
+                    if i >= n_buckets:
+                        line.append(None)                 # 今天还没走到的小时
+                        continue
+                    blen = bucket_len(start, end, i) or 1
+                    line.append(round(min(1.0, r["buckets"].get(i, 0) / blen), 3))
+                cells.append(line)
+            heat["by_channel"].append({
+                "channel": r["channel"], "label": r["label"],
+                "missing": r["missing"], "files": r["files"], "cells": cells})
         for d in range(n_days):
-            heat["rows"].append(win["day_labels"][d][5:])
             line = []
             for h in range(24):
-                i = d * 24 + h
-                if i >= n_buckets:
-                    line.append(None)                     # 今天还没走到的小时
-                    continue
-                blen = bucket_len(start, end, i) or 1
-                sec = sum(r["buckets"].get(i, 0) for r in rows)
-                line.append(round(min(1.0, sec / (blen * n_ch)), 3))
+                vals = [b["cells"][d][h] for b in heat["by_channel"]]
+                vals = [v for v in vals if v is not None]
+                line.append(round(sum(vals) / len(vals), 3) if vals else None)
             heat["cells"].append(line)
 
     # ---- 通道汇总 ----

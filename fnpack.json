@@ -18,9 +18,10 @@
       ],
       "icon_url": "https://cdn.jsdelivr.net/gh/st1341815/EasyNVR-RecordAlert@main/erm/app/ui/images/icon_256.png",
       "preview_urls": [
-        "https://cdn.jsdelivr.net/gh/st1341815/EasyNVR-RecordAlert@main/docs/preview-1.png",
-        "https://cdn.jsdelivr.net/gh/st1341815/EasyNVR-RecordAlert@main/docs/preview-2-doctor.png",
-        "https://cdn.jsdelivr.net/gh/st1341815/EasyNVR-RecordAlert@main/docs/preview-3-stats.png"
+        "https://cdn.jsdelivr.net/gh/st1341815/EasyNVR-RecordAlert@main/docs/preview-1-overview.png",
+        "https://cdn.jsdelivr.net/gh/st1341815/EasyNVR-RecordAlert@main/docs/preview-2-config.png",
+        "https://cdn.jsdelivr.net/gh/st1341815/EasyNVR-RecordAlert@main/docs/preview-3-health.png",
+        "https://cdn.jsdelivr.net/gh/st1341815/EasyNVR-RecordAlert@main/docs/preview-4-backup.png"
       ],
       "bug_report_url": "https://github.com/st1341815/EasyNVR-RecordAlert/issues",
       "maintainer": "uncle13",
@@ -29,8 +30,30 @@
       "install_type": "",
       "is_docker": false,
       "service_port": "",
-      "details_updated_at": "2026-12-05T04:10:00+08:00",
+      "details_updated_at": "2026-12-05T14:54:50+08:00",
       "releases": {
+        "1.4.2": {
+          "changelog": "多日视图（近 30 天）的通道块改为上下排。原来 7 天和 30 天一个排法：1440 屏 auto-fit 三列、每块 338px，7 天刚好（柱子 36px、热力图每格 13px），30 天就挤成薄片——30 根柱塞进 338px 柱宽只剩 8px、热力图 24 列每格 10px，横向比竖向还难读。现在按天数分流：天数 > 7 时两个分块容器都加 .stack 改单列，每个通道一块、占满整行、上下叠放，柱子回到 40px 上下、热力图每格跟着块宽放大到 ~50px，30 行 × 24 列一眼看出哪天哪个小时在录；≤ 7 天保持并排；单日视图（今天 / 昨天）行 = 通道本来就是一张表，不走分块、不受影响。判据在 renderStats 里算一次存进 CHART_STACK，pctChart / heatTable 共用，口径开关（按通道 / 汇总）是纯前端重渲染、走同一份 LAST_STATS，不会出现「切个口径分块突然变回并排」的错位。顺手把入口缓存键从「版本号」换成「版本号 + index.html 指纹（mtime + 字节数）」：v1.4.1 只用版本号，可版本号来自平台数据库——那次 CLI 装不上（appcenter 对已安装应用直接跳过），是手动把 app.tgz 铺进安装目录的，TRIM_APPVER 还停在 1.4.0，于是 ?v= 永远不变、网关 iframe 照样命中旧页面；加上文件指纹就与版本号解耦，文件一变键就变、必然回源，文件不动键就稳定、不会白刷。自检 583 → 591 项（新增「缓存键带指纹」「文件变了键跟着变」「文件恢复键也恢复」）。",
+          "updated_at": "2026-12-05T14:54:50+08:00",
+          "packages": {
+            "all": {
+              "download_url": "https://github.com/st1341815/EasyNVR-RecordAlert/releases/download/v1.4.2/EasyNVR-RecordAlert-1.4.2.fpk",
+              "sha256": "41fdfe94522720af94d80009b9c0f78b44d1b9a43e8d5049388c8d1c5273e32f",
+              "size": 146455
+            }
+          }
+        },
+        "1.4.1": {
+          "changelog": "修「升级成功但界面没变」。v1.4.0 装完反馈还是老问题（录像文件数柱状图还在、在线率还是一根汇总柱），查下来后端一点没毛病——/vol1/@appcenter/erm/www/index.html 与源码逐字节一致，问题出在页面文件被缓存住了：本服务每次都发 Cache-Control: no-store，但飞牛 micro_app 的网关 iframe 和手机客户端的内嵌 WebView 都自己缓存整页，这类响应头对它们不生效；顶栏版本号来自 API、不是界面文件里的常量，所以后端升到 1.4.0 之后旧界面照样显示「v1.4.0」，看着像升级成功、其实一个改动都没出现。三处一起补：① HTML 入口统一带版本参数，服务端对不带 ?v= 的 /index.html 回 302 到 ?v=<版本>，缓存层认的是完整 URL、版本一变就是新 key 必然回源，URL 里已有正确 v 就直接出 HTML 不会来回跳（放在服务端做是有意的——旧页面里没有新代码，「靠前端自愈」在第一次就是死结）；② 在线率口径的 key 换版本（erm.chartMode → erm.chartMode.v141），v1.4.0 之前点过「汇总」的用户旧值会一直把他们锁在汇总口径，升级后看不到「按通道」的效果，换 key 让旧偏好自然失效、默认回到按通道；③ 顶栏版本号加 title，悬停显示 UI 1.4.1 · 后端 1.4.1，以后「改了没生效」能一眼分清是后端没升级还是界面文件被缓存住了。build.sh 同步加校验：index.html 里的 UI_VER 与 manifest 的 version 不一致直接构建失败。自检 571 → 583 项，新增 test_ui_entry_cache_bust：真起一个 UnixHTTPServer，验「不带 v → 302 / 带对 v → 200 / 带错 v → 仍 302 / API 不受影响 / 302 带 no-store」。",
+          "updated_at": "2026-12-05T14:42:12+08:00",
+          "packages": {
+            "all": {
+              "download_url": "https://github.com/st1341815/EasyNVR-RecordAlert/releases/download/v1.4.1/EasyNVR-RecordAlert-1.4.1.fpk",
+              "sha256": "294989299ca9521c8bfe2ee9f45dba787837dbca0accc89915eeca86b03746ca",
+              "size": 145023
+            }
+          }
+        },
         "1.4.0": {
           "changelog": "在线率柱状图跟上分块，两张图共用一个口径。上一版只把热力图按通道拆开，柱状图还留着「所有通道平均一根柱」——同一个页面上两套口径自相矛盾：热力图上车库昨天整行空白，旁边柱状图那根柱还有 60%，因为它把大门和后院的录像也平均进去了。现在「按通道 / 汇总」一个开关同时管两张图，切换纯前端重渲染（两份数据都在最近一次 stats 里），不重新请求、不打断 15 秒轮询；每块标题带该通道按秒加权的平均在线率（不是把百分比再平均——今天只走到当前小时，直接平均会让已过去的小时权重偏大）；口径记进 localStorage（erm.chartMode，与主题、当前页同一套），切过「汇总」刷新后仍是汇总。顺带删掉「录像文件数」柱状图——文件数在 KPI 与通道对比里都有，多一张图只是把页面拉长（后端 bars 字段保留，files 仍是判断空桶最便宜的信号）。分块网格 repeat(auto-fit,minmax(290px,1fr))：1440 屏三列每块338px、手机单列 332px，24 小时列铺满不留横向滚动条。另修 30 天柱状图溢出——柱槽min-width 10 + gap 4 让 30 根柱要 420px，比块宽 338 多出 82px，三块各自拖一条滚动条，改成 8+3（30×11=330）后桌面手机都正好塞下，7 天柱子仍按 flex 撑满（实测 36px），.xlabels 同步改 gap 保证日期标签与柱子对齐。另修三处（真机反馈）：① 手机端热力图没铺满块宽 —— 手机媒体查询里还留着 table.heat{width:auto} + td{width:9px}，分块后每块 332px 的表只用掉 ~250px，右边空一条、格子被压成 9px，改成 width:100% + td 只给高度后实测表宽 250 → 332px、每格 10 → 12px（桌面本来就是满的 338/338）；② /health 版本号改用平台注入的 TRIM_APPVER —— 原来只认包根 manifest，但真机上 manifest 不落地（飞牛只铺 app.tgz 的内容），于是永远回落到硬编码值，1.4.0 上线后还报 1.3.0，看着像没升级成功；③ manifest 的 changelog 字段补上本版（应用详情页读的是它，不是 CHANGELOG.md）。自检 553 → 571 项，前端渲染自检 22 → 29 项。",
           "updated_at": "2026-12-05T10:20:00+08:00",
@@ -39,17 +62,6 @@
               "download_url": "https://github.com/st1341815/EasyNVR-RecordAlert/releases/download/v1.4.0/EasyNVR-RecordAlert-1.4.0.fpk",
               "sha256": "33218900f5e4adf910d5e66ae5ac609fd673df15edb64cacfb44cd6cd6cebcbd",
               "size": 143353
-            }
-          }
-        },
-        "1.3.0": {
-          "changelog": "覆盖热力图改为按通道展示：多日视图（近 7 天 / 近 30 天）原来只有一张「天 × 小时」，每格是所有通道同格平均 —— 一个通道整体掉线会被其他通道填平，图上照样一片绿，只有最近几天才开始录像的通道更是被平均成一片浅色。现默认每通道一块「天 × 小时」表，块标题带该通道在这个范围内的平均覆盖率；顶部「按通道 / 汇总」两个口径可切，切换纯前端（两份数据同一次请求）、不打断 15 秒轮询，切时间范围保留口径。桌面 auto-fit 并排两三块、手机单列；分块表强制均分 24 列，否则 th 的字宽与 padding 会把每块撑出横向滚动条。单日视图本来就是行=通道，不变。顺手修手机端汇总/单日热力图 th 的 padding 把表顶出屏幕（24 列多占 48px，实测横向滚动 10px），以及 server.py 里手写的版本常量改为读包根 manifest（打包时 /health 还报着上一版）。后端只加 heat.by_channel，汇总格改为分块同格取平均（与原口径数学等价），接口字段与告警判据未动。自检 529 → 553 项，另加 devtests/render_heat.js 前端渲染自检 22 项。",
-          "updated_at": "2026-12-05T03:45:00+08:00",
-          "packages": {
-            "all": {
-              "download_url": "https://github.com/st1341815/EasyNVR-RecordAlert/releases/download/v1.3.0/EasyNVR-RecordAlert-1.3.0.fpk",
-              "sha256": "870322ccf207a41b346f2d4bf470b2e07e340f283dd95f7d1f9b9a1a8648efad",
-              "size": 141645
             }
           }
         },
@@ -94,17 +106,6 @@
               "download_url": "https://github.com/st1341815/EasyNVR-RecordAlert/releases/download/v1.2.0/EasyNVR-RecordAlert-1.2.0.fpk",
               "sha256": "ee0b5451ca603f9a92c8a20d910abf490616a79decf2f347353c45251003e2f4",
               "size": 115814
-            }
-          }
-        },
-        "1.1.9": {
-          "changelog": "日志独立成页（只动界面，日志接口与写日志逻辑没动）：原来日志是配置页里一块 display:none 的卡片，要点「查看日志」才展开；排查「为什么没收到通知」第一件事就是看日志，藏在配置页里每查一次多两下点击，卡片还把配置页越堆越长。现做成顶栏第四个页签「日志」，排在备份之后；配置页删掉「查看日志」按钮与隐藏卡片，操作按钮从六颗回到五颗不再换行。行数可选 200/500/1000/2000（默认 500，换档立即重读，只读尾部）；进入本页才读一次、之后不自动刷新（15 秒重画会把阅读位置顶回顶部）；版面与另三页同宽 1080，日志框高度跟随视口 clamp(320px,100vh-290px,880px)、长行折行不横向拖。自检 415 项。",
-          "updated_at": "2026-11-08T14:35:00+08:00",
-          "packages": {
-            "all": {
-              "download_url": "https://github.com/st1341815/EasyNVR-RecordAlert/releases/download/v1.1.9/EasyNVR-RecordAlert-1.1.9.fpk",
-              "sha256": "730b4cea4e1cd2f213e5a1a80cff5feb31263d8878f4c1e7103e318861cdd45a",
-              "size": 105526
             }
           }
         },

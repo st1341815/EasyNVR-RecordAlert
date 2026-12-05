@@ -717,6 +717,13 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             return {}
 
+    def _redirect(self, loc):
+        self.send_response(302)
+        self.send_header("Location", loc)
+        self.send_header("Content-Length", "0")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+
     def do_GET(self):
         p, q = self._strip()
         if p == "/api" or p.startswith("/api"):
@@ -728,6 +735,18 @@ class Handler(BaseHTTPRequestHandler):
                          traceback.format_exc())
                 self._json({"ok": False, "error": str(e)}, 500)
             return
+        # v1.4.1：HTML 入口统一带 ?v=<版本> 再返回。
+        # 起因是「升级了但界面没变」：后端已经是 1.4.0，页面还是 1.3.0 的旧界面，
+        # 而顶栏版本号来自 API、照样显示新版本 —— 看着像成功，改动一个都没出现。
+        # 本服务每次都发 Cache-Control:no-store，但飞牛 micro_app 的网关 iframe 和
+        # 手机客户端的内嵌 WebView 都会自己把整页缓存住，头对它们没用。
+        # 改法：入口 URL 带版本参数，缓存层认的是完整 URL，版本一变就是新 key，
+        # 必然回源；已有 v 参数（且正确）就直接出 HTML，不会来回跳。
+        if p in ("/index.html", "/index.htm"):
+            qd = parse_qs(q)
+            if (qd.get("v") or [""])[0] != VERSION:
+                self._redirect(GATEWAY_PREFIX + "/?v=" + VERSION)
+                return
         self._static(p)
 
     def do_POST(self):

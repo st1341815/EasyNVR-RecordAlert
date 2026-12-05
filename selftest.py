@@ -1225,6 +1225,18 @@ def test_version_single_source():
     ok(not re.search(r'^VERSION\s*=\s*["\']\d', src, re.M),
        "版本：server.py 里没有手写的版本常量")
 
+    # v1.4.1：界面里的版本锚点必须与 manifest 一致。
+    # 顶栏悬停显示的「UI x.y.z」是排查「改了没生效」的唯一依据 —— 界面文件被网关
+    # 缓存住时，API 给的版本号会「说谎」，只有这个常量能证明手上这份 HTML 是哪一版。
+    # 它自己要是写错，整条排查线就断了。
+    html_ui = open(os.path.join(APP, "www", "index.html"), encoding="utf-8").read()
+    m_ui = re.search(r"^const UI_VER = '([0-9][0-9.]*)';", html_ui, re.M)
+    ok(m_ui is not None, "版本：index.html 里有 UI_VER 锚点")
+    with open(os.path.join(os.path.dirname(APP), "manifest"), encoding="utf-8") as f:
+        man_ver = [ln.partition("=")[2].strip() for ln in f
+                   if ln.partition("=")[0].strip() == "version"][0]
+    eq(m_ui.group(1) if m_ui else None, man_ver, "版本：UI_VER = manifest 版本")
+
     # 真机形态（app/ 与 manifest 同级）读到的必须与 manifest 完全一致
     with open(os.path.join(os.path.dirname(APP), "manifest"), encoding="utf-8") as f:
         want = [ln.partition("=")[2].strip() for ln in f
@@ -1327,6 +1339,16 @@ def test_ui_shell():
        "UI：手机端热力图 table 铺满块宽（不再 width:auto）")
     ok("table.heat td{height:13px" in html,
        "UI：手机端热力图 td 不再写死宽度（列宽交给 table-layout:fixed 均分）")
+
+    # ⑨ v1.4.1：在线率口径 key 换版本 + 顶栏版本锚点
+    # v1.4.0 之前点过「汇总」的用户，旧 key 会一直把人锁在汇总口径 ——
+    # 升级后看不到「按通道」的效果，还会以为改动没生效。换 key 让旧偏好自然失效。
+    ok("erm.chartMode.v141" in html, "UI：在线率口径的 localStorage key 已版本化")
+    ok("getItem('erm.chartMode')" not in html,
+       "UI：不再读取旧的 erm.chartMode（旧偏好会把人锁死在汇总口径）")
+    ok("const UI_VER = '" in html, "UI：index.html 有界面版本锚点（与 manifest 一致）")
+    ok("verEl.title = 'UI ' + UI_VER" in html,
+       "UI：顶栏悬停显示「UI x.y.z · 后端 x.y.z」")
 
 
 def test_log_reverse():
@@ -1791,6 +1813,60 @@ def test_nvr_health():
     ok("renderHealth(d.nvr_health)" in html, "UI：状态栏渲染巡检结果")
 
 
+def test_ui_entry_cache_bust():
+    """v1.4.1：HTML 入口必须 302 到 ?v=<版本>。
+
+    起因是「升级成功但界面没变」：本服务每次发 Cache-Control:no-store，可飞牛的
+    网关 iframe 和手机客户端的 WebView 会自己缓存整页，头对它们无效 —— 后端已经
+    新版本，页面还是旧界面，顶栏版本号来自 API 照样显示新版本，看着像升级成功。
+    这里真起一个 UnixHTTPServer 验四条路径：不带 v → 302、带对 v → 200、
+    带错 v → 仍 302（发版后旧 URL 自动失效）、API 不受影响。
+    """
+    import socket as _sock
+    import server as SV
+
+    tmpd = tempfile.mkdtemp(prefix="erm-sock-")
+    sock_path = os.path.join(tmpd, "t.sock")
+    srv = SV.UnixHTTPServer(sock_path, SV.Handler)
+    th = threading.Thread(target=srv.serve_forever, daemon=True)
+    th.start()
+
+    def get(path):
+        s = _sock.socket(_sock.AF_UNIX, _sock.SOCK_STREAM)
+        s.settimeout(5)
+        try:
+            s.connect(sock_path)
+            s.sendall(("GET %s HTTP/1.1\r\nHost: localhost\r\n"
+                       "Connection: close\r\n\r\n" % path).encode())
+            buf = b""
+            while True:
+                b = s.recv(65536)
+                if not b:
+                    break
+                buf += b
+        finally:
+            s.close()
+        return buf.split(b"\r\n\r\n", 1)[0].decode("latin-1")
+
+    try:
+        h1 = get("/app/erm/")
+        ok(" 302 " in h1.split("\r\n")[0], "缓存：不带 v 的入口回 302")
+        ok("Location: %s/?v=%s" % (SV.GATEWAY_PREFIX, SV.VERSION) in h1,
+           "缓存：302 指向带版本号的入口 URL")
+        h2 = get("%s/?v=%s" % (SV.GATEWAY_PREFIX, SV.VERSION))
+        ok(" 200 " in h2.split("\r\n")[0], "缓存：带正确 v 的入口直接返回 HTML")
+        h3 = get("%s/?v=0.0.0" % SV.GATEWAY_PREFIX)
+        ok(" 302 " in h3.split("\r\n")[0],
+           "缓存：v 与当前版本不符时仍回 302（发版后旧 URL 自动失效）")
+        h4 = get("%s/api?action=status" % SV.GATEWAY_PREFIX)
+        ok(" 200 " in h4.split("\r\n")[0], "缓存：API 不受入口重定向影响")
+        ok("no-store" in h1.lower(), "缓存：302 自身也带 no-store（重定向不被缓存）")
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        shutil.rmtree(tmpd, ignore_errors=True)
+
+
 def main():
     print("== erm 自检开始（数据目录 %s）" % TMP_VAR)
     srv, webhook = start_mock()
@@ -1800,7 +1876,7 @@ def main():
                    test_scan_alert_and_silence, test_daily_schedule, test_report_text,
                    test_push_plan_and_report_window, test_stats,
                    test_normalize_keeps_secret, test_ui_shell, test_log_reverse,
-                   test_version_single_source,
+                   test_version_single_source, test_ui_entry_cache_bust,
                    test_backup, test_backup_dir_io_guard,
                    test_uninstall_wizard, test_nvr_health):
             fn()

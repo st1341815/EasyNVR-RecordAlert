@@ -52,6 +52,16 @@ for k in appname version display_name desc source platform maintainer \
 done
 echo "   ok  $PKG/manifest（$(grep -E '^version' "$PKG/manifest" | awk '{print $3}')）"
 
+# v1.4.1：界面版本锚点必须与 manifest 版本一致。
+# 顶栏版本号来自 API，界面文件被缓存时它会「说谎」—— 后端 1.4.1、页面还是 1.3.0，
+# 悬停却显示「UI 1.4.1」。这条校验保证那个锚点本身不会写错，排查时才敢信它。
+UI_VER="$(sed -n "s/^const UI_VER = '\([0-9][0-9.]*\)';.*/\1/p" "$PKG/app/www/index.html" | head -1)"
+MAN_VER="$(awk '/^version[[:space:]]*=/{print $3; exit}' "$PKG/manifest")"
+[ -n "$UI_VER" ] || { echo "index.html 里找不到 const UI_VER = 'x.y.z';" >&2; exit 1; }
+[ "$UI_VER" = "$MAN_VER" ] || {
+    echo "index.html 的 UI_VER=$UI_VER 与 manifest version=$MAN_VER 不一致" >&2; exit 1; }
+echo "   ok  UI_VER=$UI_VER 与 manifest 版本一致"
+
 echo "[5/6] 语法 + 导入自检"
 python3 -m py_compile "$PKG"/app/*.py "$PKG"/app/scripts/*.py
 find "$PKG" -name '__pycache__' -type d -prune -exec rm -rf {} + 2>/dev/null || true

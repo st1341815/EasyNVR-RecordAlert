@@ -1541,7 +1541,11 @@ function renderHealth(nh){
 }
 
 function render(d){
-  $('ver').textContent = 'v' + (d.version || '—');
+  const verEl = $('ver');
+  verEl.textContent = 'v' + (d.version || '—');
+  /* 界面版本挂在 title 上（不占版面）：排查「改了没生效」时悬停就能分清
+     是后端没升级，还是界面文件被缓存住了。见 UI_VER 定义处。 */
+  verEl.title = 'UI ' + UI_VER + ' · 后端 ' + (d.version || '—');
   const pill = $('statePill');
   const bad = d.alerting || (d.channels || []).some(c => c.alert);
   pill.className = 'pill ' + (bad ? 'bad' : (d.channels || []).length ? 'ok' : '');
@@ -1751,11 +1755,20 @@ let statRange = '7d';
    LAST_STATS 是最近一次 stats 结果，切换口径时直接拿它重渲染，不再打一次后端
    （15 秒轮询会顺手刷新这份缓存）。 */
 /* 口径记在 localStorage（跟 erm.page / erm.theme 一路）：默认「按通道」，
-   用户切过「汇总」就记住，刷新不用重新点。 */
+   用户切过「汇总」就记住，刷新不用重新点。
+   v1.4.1 换 key：v1.4.0 之前点过「汇总」的用户，旧值会一直把他们锁在汇总口径，
+   升级后看不到「按通道」的效果，还以为没生效。key 加版本后缀，旧偏好自然失效。 */
+const CHART_KEY = 'erm.chartMode.v141';
 let CHART_MODE = (() => {
-  try { return localStorage.getItem('erm.chartMode') === 'sum' ? 'sum' : 'channel'; }
+  try { return localStorage.getItem(CHART_KEY) === 'sum' ? 'sum' : 'channel'; }
   catch (e) { return 'channel'; }
 })();
+
+/* 界面版本（v1.4.1）：硬编码在 index.html 里，必须与 manifest 的 version 一致 ——
+   build.sh 会比对，不一致直接构建失败。真正的缓存绕过在服务端做（server.py 对
+   未带 ?v= 的 HTML 入口回 302 到 ?v=<版本>），这里只留一个可查的锚点：
+   悬停顶栏版本号能看到「UI 1.4.1」，排查时一眼分清「后端升级了没」和「界面换了没」。 */
+const UI_VER = '1.4.1';
 let LAST_STATS = null;
 const STAT_EMPTY = '<div class="empty">—</div>';
 
@@ -1896,7 +1909,7 @@ function cellsAvg(cells){
    纯前端重渲染 —— 两份数据都在最近一次 stats 结果里，不再打后端。 */
 function chartMode(btn){
   CHART_MODE = (btn.dataset.mode === 'sum') ? 'sum' : 'channel';
-  try { localStorage.setItem('erm.chartMode', CHART_MODE); } catch (e) {}
+  try { localStorage.setItem(CHART_KEY, CHART_MODE); } catch (e) {}
   if (LAST_STATS) renderStats(LAST_STATS);
 }
 

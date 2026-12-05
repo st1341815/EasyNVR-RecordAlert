@@ -58,7 +58,10 @@ find "$PKG" -name '__pycache__' -type d -prune -exec rm -rf {} + 2>/dev/null || 
 # 语法通过不等于能跑：模块级代码里的 NameError（引用顺序写错）只有真导入才会暴露，
 # 这次实测就踩过（server.py 在 import config 之前引用了 C.VAR_DIR）。
 TMPVAR="$(mktemp -d)"
-TRIM_PKGVAR="$TMPVAR" python3 -c "
+# TRIM_APPVER 必须清掉：自检跑在 octop 这个 fpk 应用里，宿主环境带着自己的
+# TRIM_APPVER（实测 1.0.2b6），不清就会把宿主版本当成包内版本报出来，
+# 这条自检从此永远「通过」但什么也没验到。
+TRIM_APPVER= TRIM_PKGVAR="$TMPVAR" python3 -c "
 import sys
 sys.path.insert(0, '$PKG/app')
 import config, monitor, notify, nvrhealth, server

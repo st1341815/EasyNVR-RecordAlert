@@ -1229,8 +1229,26 @@ def test_version_single_source():
     with open(os.path.join(os.path.dirname(APP), "manifest"), encoding="utf-8") as f:
         want = [ln.partition("=")[2].strip() for ln in f
                 if ln.partition("=")[0].strip() == "version"][0]
+    import importlib
     import server as SV
-    eq(SV.VERSION, want, "版本：/health 报的版本 = manifest 里的版本")
+    # v1.4.0：真机上 manifest 根本不落地（飞牛只把 app.tgz 的内容铺进安装目录），
+    # 所以「读 manifest」在真机永远落空 —— 必须优先认平台注入的 TRIM_APPVER。
+    # 注意自测进程本身可能就跑在某个 fpk 应用里（实测宿主带着 TRIM_APPVER=1.0.2b6），
+    # 所以先把它摘掉，才能验到「本地调试形态」那一档。
+    saved_env = os.environ.pop("TRIM_APPVER", None)
+    try:
+        eq(importlib.reload(SV).VERSION, want, "版本：/health 报的版本 = manifest 里的版本")
+        ok("TRIM_APPVER" in src, "版本：优先读飞牛注入的 TRIM_APPVER")
+        os.environ["TRIM_APPVER"] = "9.9.9-envtest"
+        eq(importlib.reload(SV).VERSION, "9.9.9-envtest",
+           "版本：TRIM_APPVER 存在时以它为准（真机形态）")
+        os.environ.pop("TRIM_APPVER", None)
+        eq(importlib.reload(SV).VERSION, want, "版本：去掉 TRIM_APPVER 后回到 manifest 口径")
+    finally:
+        os.environ.pop("TRIM_APPVER", None)
+        if saved_env is not None:
+            os.environ["TRIM_APPVER"] = saved_env
+        importlib.reload(SV)
 
 
 def test_ui_shell():

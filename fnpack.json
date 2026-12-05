@@ -37,8 +37,8 @@
           "packages": {
             "all": {
               "download_url": "https://github.com/st1341815/EasyNVR-RecordAlert/releases/download/v1.4.0/EasyNVR-RecordAlert-1.4.0.fpk",
-              "sha256": "3c167d5527bd47ecd8fd9766dedb32ce5a26ac144f7e01389e81f1f43c9bb3c5",
-              "size": 143128
+              "sha256": "0d302fe3457bff2123f92ec2e7c7f59971b4601f34662fd8531b73d41fd5b058",
+              "size": 143209
             }
           }
         },

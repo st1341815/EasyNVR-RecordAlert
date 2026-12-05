@@ -1,6 +1,6 @@
 ## 在线率柱状图跟上分块，两张图一个口径
 
-> 安装包：**EasyNVR-RecordAlert-1.4.0.fpk**（143128 字节，sha256 `3c167d5527bd47ecd8fd9766dedb32ce5a26ac144f7e01389e81f1f43c9bb3c5`）
+> 安装包：**EasyNVR-RecordAlert-1.4.0.fpk**（143209 字节，sha256 `0d302fe3457bff2123f92ec2e7c7f59971b4601f34662fd8531b73d41fd5b058`）
 
 ---
 

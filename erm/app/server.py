@@ -34,15 +34,21 @@ APP_NAME = "erm"
 GATEWAY_PREFIX = "/app/" + APP_NAME
 
 
-def _pkg_version(default="1.3.0"):
-    """版本号以包根 manifest 为准，不在代码里再存一份。
+def _pkg_version(default="1.4.0"):
+    """版本号优先级：飞牛注入的 TRIM_APPVER > 包根 manifest > default。
 
-    这个常量以前是手写的，于是每次发版都得记得来改 —— 漏过不止一次
-    （v1.3.0 打包时 `/health` 还报着 1.2.9，就是 build 的 import 自检抓出来的）。
-    打包后 __file__ = <包根>/app/server.py，manifest 在上一级；本地直跑
-    （run_local_ui / e2e 把 app/ 拷到临时目录）读不到才回落到 default，
-    所以 default 只在调试形态下可见，真机永远读 manifest。
+    v1.3.0 曾把「读包根 manifest」当成唯一来源，结果真机上根本读不到 ——
+    飞牛安装时只把 app.tgz 的内容铺进 /vol1/@appcenter/<app>/，manifest 收进
+    平台自己的元数据，不落在应用目录里。于是 /health 一直报着回落值（1.3.0
+    上线后报 1.2.9，v1.4.0 上线后报 1.3.0），看起来像没升级成功。
+
+    平台其实把版本注进了环境变量 TRIM_APPVER（实测 v1.4.0 安装后为 "1.4.0"），
+    用它最准；本地直跑（run_local_ui / e2e 把 app/ 拷到临时目录）没有这个变量，
+    才回落到包根 manifest，最后才是 default。
     """
+    v = (os.environ.get("TRIM_APPVER") or "").strip()
+    if v:
+        return v
     try:
         mp = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                           "manifest")

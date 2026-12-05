@@ -678,6 +678,22 @@ def doctor_payload():
 
 # ---------------------------------------------------------------- HTTP
 
+def _ui_token():
+    """HTML 入口的缓存键：版本号 + 文件指纹（mtime + 字节数）。
+
+    只用 VERSION 不够。平台数据库里的版本号可能落后于实际部署的文件 ——
+    v1.4.1 那次 CLI 装不上（appcenter 对已安装应用直接跳过），是手动把
+    app.tgz 铺进安装目录的，于是 TRIM_APPVER 还是 1.4.0、`?v=` 永远不变，
+    网关 iframe 和手机 WebView 就会一直命中旧页面，改了什么也看不见。
+    把文件指纹拼进去：文件一变键就变，必然回源；文件不动键就稳定，不会白刷。
+    """
+    try:
+        st = os.stat(os.path.join(WWW, "index.html"))
+        return "%s-%x-%x" % (VERSION, int(st.st_mtime), st.st_size)
+    except OSError:
+        return VERSION
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "ERMGateway/" + VERSION
     protocol_version = "HTTP/1.1"
@@ -735,17 +751,19 @@ class Handler(BaseHTTPRequestHandler):
                          traceback.format_exc())
                 self._json({"ok": False, "error": str(e)}, 500)
             return
-        # v1.4.1：HTML 入口统一带 ?v=<版本> 再返回。
+        # v1.4.1：HTML 入口统一带 ?v=<缓存键> 再返回。
         # 起因是「升级了但界面没变」：后端已经是 1.4.0，页面还是 1.3.0 的旧界面，
         # 而顶栏版本号来自 API、照样显示新版本 —— 看着像成功，改动一个都没出现。
         # 本服务每次都发 Cache-Control:no-store，但飞牛 micro_app 的网关 iframe 和
         # 手机客户端的内嵌 WebView 都会自己把整页缓存住，头对它们没用。
-        # 改法：入口 URL 带版本参数，缓存层认的是完整 URL，版本一变就是新 key，
-        # 必然回源；已有 v 参数（且正确）就直接出 HTML，不会来回跳。
+        # 改法：入口 URL 带缓存键，缓存层认的是完整 URL，键一变就是新 key，
+        # 必然回源；已有正确的 v 就直接出 HTML，不会来回跳。
+        # v1.4.2：键从「版本号」换成「版本号 + index.html 指纹」—— 见 _ui_token()。
         if p in ("/index.html", "/index.htm"):
             qd = parse_qs(q)
-            if (qd.get("v") or [""])[0] != VERSION:
-                self._redirect(GATEWAY_PREFIX + "/?v=" + VERSION)
+            token = _ui_token()
+            if (qd.get("v") or [""])[0] != token:
+                self._redirect(GATEWAY_PREFIX + "/?v=" + token)
                 return
         self._static(p)
 

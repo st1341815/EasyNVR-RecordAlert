@@ -242,6 +242,12 @@
             grid-template-columns:repeat(auto-fit,minmax(290px,1fr));
             gap:14px 16px;margin-top:2px}
   .heatgrp, .chartgrp{min-width:0}
+  /* v1.4.2：天数一多就改成上下排（单列）。
+     7 天时 3 块并排、每块 ~338px 刚好（柱子 36px 一根）；30 天时每块要塞 30 根柱
+     和 30 行热力图，挤在 338px 里柱宽只剩 8px、热力图每格 10px，横向比竖向还难读。
+     所以「近 30 天」这种多日视图给容器加 .stack：每通道一块、占满整行、上下叠放。
+     手机上本来就是单列，这条规则不影响。 */
+  .heatgrps.stack, .chartgrps.stack{grid-template-columns:1fr}
   /* 分块后每块只有 ~330px，24 小时列必须强制均分：th 自带 padding 与字宽
      会把表撑到 500px+，每块都拖出一条横向滚动条。table-layout:fixed 下
      列宽由首行 th 均分，格子跟着块宽自适应。 */
@@ -1764,11 +1770,17 @@ let CHART_MODE = (() => {
   catch (e) { return 'channel'; }
 })();
 
+/* 分块排布（v1.4.2）：天数 > 7 时通道块改成上下排列（单列）。
+   7 天并排三块每块 338px 够用；30 天时一块里要放 30 根柱 + 30 行热力图，
+   并排只能挤成薄片，柱宽 8px、热力图每格 10px。由 renderStats 每次算一遍，
+   pctChart / heatTable 共用 —— 口径切换（chartMode）重渲染时也拿得到同一个值。 */
+let CHART_STACK = false;
+
 /* 界面版本（v1.4.1）：硬编码在 index.html 里，必须与 manifest 的 version 一致 ——
    build.sh 会比对，不一致直接构建失败。真正的缓存绕过在服务端做（server.py 对
    未带 ?v= 的 HTML 入口回 302 到 ?v=<版本>），这里只留一个可查的锚点：
    悬停顶栏版本号能看到「UI 1.4.1」，排查时一眼分清「后端升级了没」和「界面换了没」。 */
-const UI_VER = '1.4.1';
+const UI_VER = '1.4.2';
 let LAST_STATS = null;
 const STAT_EMPTY = '<div class="empty">—</div>';
 
@@ -1815,7 +1827,7 @@ function pctChart(d){
   const groups = d.bars_by_channel || [];
   if (!groups.length) return barChart(d.bars);
   if (CHART_MODE === 'sum') return barChart(d.bars);
-  return '<div class="chartgrps">' + groups.map(g => {
+  return '<div class="chartgrps' + (CHART_STACK ? ' stack' : '') + '">' + groups.map(g => {
     const avg = barsAvg(g.bars);
     const sub = g.missing ? '目录不存在'
               : (avg == null ? '' : '平均 ' + avg.toFixed(1) + '%');
@@ -1856,7 +1868,7 @@ function heatTable(heat){
      channel = 每通道一块（行=日期，列=小时），sum = 所有通道同格取平均。
      两份数据都在同一次 stats 请求里，切换纯前端、不重新请求。 */
   if (groups.length && CHART_MODE === 'channel') {
-    h += '<div class="heatgrps">';
+    h += '<div class="heatgrps' + (CHART_STACK ? ' stack' : '') + '">';
     for (const g of groups) {
       const avg = cellsAvg(g.cells);
       const sub = g.missing ? '目录不存在'
@@ -2044,6 +2056,9 @@ function gapList(d){
 
 function renderStats(d){
   LAST_STATS = d;                     /* 口径切换要用，见 chartMode() */
+  /* v1.4.2：多日视图天数 > 7（即「近 30 天」）→ 通道块上下排。
+     单日视图（今天/昨天）行=通道，本来就是一张表，不走分块，不用管。 */
+  CHART_STACK = !d.single_day && ((d.day_labels || []).length > 7);
   const s = d.summary || {};
   $('statSpan').textContent = d.error ? ('⚠ ' + d.error) :
     (d.range_label + '：' + String(d.start_str || '').slice(5, 16) + ' → ' +

@@ -1350,6 +1350,17 @@ def test_ui_shell():
     ok("verEl.title = 'UI ' + UI_VER" in html,
        "UI：顶栏悬停显示「UI x.y.z · 后端 x.y.z」")
 
+    # ⑩ v1.4.2：天数 > 7 时分块改上下排（单列）
+    # 30 根柱塞进 338px 只剩 8px 宽、热力图每格 10px，横着比竖着还难读。
+    ok(".heatgrps.stack, .chartgrps.stack{grid-template-columns:1fr}" in html,
+       "UI：分块容器有单列（上下排）样式")
+    ok("CHART_STACK = !d.single_day && ((d.day_labels || []).length > 7);" in html,
+       "UI：天数 > 7 才上下排（7 天以内仍并排、单日视图不受影响）")
+    ok("'<div class=\"chartgrps' + (CHART_STACK ? ' stack' : '') + '\">'" in html,
+       "UI：在线率分块按 CHART_STACK 决定是否上下排")
+    ok("'<div class=\"heatgrps' + (CHART_STACK ? ' stack' : '') + '\">'" in html,
+       "UI：热力图分块按 CHART_STACK 决定是否上下排")
+
 
 def test_log_reverse():
     """v1.2.4：日志倒序 —— 最新记录排最上，多行异常整体倒排（栈内不乱）。"""
@@ -1849,15 +1860,33 @@ def test_ui_entry_cache_bust():
         return buf.split(b"\r\n\r\n", 1)[0].decode("latin-1")
 
     try:
+        token = SV._ui_token()
+        ok(token.startswith(SV.VERSION), "缓存：缓存键以版本号开头")
+        ok(len(token) > len(SV.VERSION),
+           "缓存：缓存键带 index.html 指纹（版本号之外还有 mtime / 字节数）")
+
+        # v1.4.2：文件一变键必须跟着变 —— 这是「手动铺文件、平台数据库里的版本号
+        # 还停在旧值」时唯一的救命绳。老写法只认 VERSION，那种情况下 ?v= 永远不变，
+        # 网关/WebView 会一直命中旧页面。
+        p_idx = os.path.join(APP, "www", "index.html")
+        st = os.stat(p_idx)
+        t_before = SV._ui_token()
+        try:
+            os.utime(p_idx, (st.st_atime, st.st_mtime + 2))
+            ok(SV._ui_token() != t_before, "缓存：index.html 变了，缓存键跟着变")
+        finally:
+            os.utime(p_idx, (st.st_atime, st.st_mtime))
+        eq(SV._ui_token(), t_before, "缓存：文件恢复后键也恢复（不会来回抖）")
+
         h1 = get("/app/erm/")
         ok(" 302 " in h1.split("\r\n")[0], "缓存：不带 v 的入口回 302")
-        ok("Location: %s/?v=%s" % (SV.GATEWAY_PREFIX, SV.VERSION) in h1,
-           "缓存：302 指向带版本号的入口 URL")
-        h2 = get("%s/?v=%s" % (SV.GATEWAY_PREFIX, SV.VERSION))
+        ok("Location: %s/?v=%s" % (SV.GATEWAY_PREFIX, token) in h1,
+           "缓存：302 指向带缓存键的入口 URL")
+        h2 = get("%s/?v=%s" % (SV.GATEWAY_PREFIX, token))
         ok(" 200 " in h2.split("\r\n")[0], "缓存：带正确 v 的入口直接返回 HTML")
         h3 = get("%s/?v=0.0.0" % SV.GATEWAY_PREFIX)
         ok(" 302 " in h3.split("\r\n")[0],
-           "缓存：v 与当前版本不符时仍回 302（发版后旧 URL 自动失效）")
+           "缓存：v 与当前缓存键不符时仍回 302（发版/换文件后旧 URL 自动失效）")
         h4 = get("%s/api?action=status" % SV.GATEWAY_PREFIX)
         ok(" 200 " in h4.split("\r\n")[0], "缓存：API 不受入口重定向影响")
         ok("no-store" in h1.lower(), "缓存：302 自身也带 no-store（重定向不被缓存）")

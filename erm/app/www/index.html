@@ -378,11 +378,15 @@
     .cols{height:74px}
     .chrow .nm{flex-basis:74px;font-size:12.5px}
     .chrow .val{font-size:11px}
-    /* 热力图在手机上压格子，24 小时 × 7 天能整屏放下，不用横向拖 */
-    table.heat{border-spacing:1px;font-size:9px;width:auto}
+    /* 热力图在手机上压格子，24 小时能整屏放下，不用横向拖。
+       v1.4.1 修：这里原来写 width:auto + td 写死 9px —— 分块之后每块宽 332px，
+       表却只占 250px 左右，右边空一条、格子被压成 9px，看着「尺寸偏小、没跟
+       块宽自适应」。改成 table 铺满、td 只给高度，列宽交给 table-layout:fixed
+       均分（24 列 + 30px 行标题正好填满一块）。 */
+    table.heat{border-spacing:1px;font-size:9px;width:100%}
     table.heat th{font-size:8.5px;padding:0 1px}
     table.heat th.rowh{padding-right:3px;max-width:44px;overflow:hidden;width:auto}
-    table.heat td{width:9px;height:9px;border-radius:2px}
+    table.heat td{height:13px;border-radius:2px}
     /* 按通道分块（v1.3.0 热力图 / v1.4.0 柱状图）：块宽只有 ~332px，
        24 列再按桌面字号排就挤成一团 */
     .heatgrps, .chartgrps{gap:12px}

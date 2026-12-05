@@ -1319,6 +1319,15 @@ def test_ui_shell():
     ok("heatMode(" not in html, "UI：旧的 heatMode 入口已清理（不留两套开关）")
     ok("--bar2" not in html, "UI：文件数柱状图专用的 --bar2 变量已清理")
 
+    # ⑧ v1.4.0 修：手机端热力图必须铺满块宽
+    # 原来手机媒体查询里写的是 table.heat{width:auto} + td{width:9px}，分块之后
+    # 每块 332px 的表只用掉 ~250px，右边空一条、格子被压成 9px —— 真机实测
+    # 「尺寸偏小、没跟块宽自适应」。改成 table 100% + td 只给高度。
+    ok("table.heat{border-spacing:1px;font-size:9px;width:100%}" in html,
+       "UI：手机端热力图 table 铺满块宽（不再 width:auto）")
+    ok("table.heat td{height:13px" in html,
+       "UI：手机端热力图 td 不再写死宽度（列宽交给 table-layout:fixed 均分）")
+
 
 def test_log_reverse():
     """v1.2.4：日志倒序 —— 最新记录排最上，多行异常整体倒排（栈内不乱）。"""

@@ -240,11 +240,16 @@ def _today(cfg, now):
 def check(cfg, state, push=True, lock=None):
     """探测一次并更新 state；按需推送。
 
-    去重规则（与通道告警同源，但有一条自己的补充）：
+    去重规则（与通道告警同源，但重复节奏是**自己的一档**）：
       · 等级变化 → 立即推；
-      · 同等级持续 → 按「重复提醒间隔」重推，0 表示只提醒一次，等恢复后重置；
+      · 同等级持续 → 按「巡检重复提醒间隔（nvr_alert_repeat_hours，小时，默认 24）」重推，
+        0 表示只提醒一次，等恢复后重置；
       · **授权临期（expiring）额外按天重推**：这类事情拖一天就少一天，
         「重复提醒间隔 0」不该让它在到期前彻底闭嘴。
+      · v1.4.3 之前这里套用的是通道告警的 alert_silence_minutes（默认 120 分钟）——
+        授权过期会持续好几天，结果每 4 小时一条、一天 6 条，实测 5 天推了 31 条。
+        过期/不可达这类「修好之前一直成立」的状态，一天一条才合适；
+        通道告警的静默间隔是另一回事，两者不再共用。
       · 推送计划时段**不拦**：上游瞎了属于「监控本身失效」，和目录整体不可达同级，
         等到第二天早上的代价比被吵醒大。
 
@@ -265,7 +270,8 @@ def check(cfg, state, push=True, lock=None):
             hs = {}
         prev_level = hs.get("level")
         was_alerting = bool(hs.get("alerting"))
-        silence_s = int(cfg.get("alert_silence_minutes") or 0) * 60
+        # 巡检自己的重复节奏（小时），不再借用通道告警的 alert_silence_minutes
+        repeat_s = int(cfg.get("nvr_alert_repeat_hours") or 0) * 3600
         last_alert = int(hs.get("last_alert_time") or 0)
         last_day = str(hs.get("last_alert_day") or "")
 
@@ -274,11 +280,11 @@ def check(cfg, state, push=True, lock=None):
             if not was_alerting or prev_level != jd["level"]:
                 need_push, kind = True, "alert"
             elif jd["level"] == LEVEL_EXPIRING:
-                # 临期不走「重复提醒间隔」：那个间隔是为了压住刷屏，而这件事
-                # 一天提醒一次才合适 —— 拖一天就少一天，静默到过期是最坏结果。
+                # 临期不按「重复提醒间隔」：一天提醒一次才合适 ——
+                # 拖一天就少一天，静默到过期是最坏结果。
                 if last_day != _today(cfg, now):
                     need_push, kind = True, "alert"
-            elif silence_s > 0 and (now - last_alert) >= silence_s:
+            elif repeat_s > 0 and (now - last_alert) >= repeat_s:
                 need_push, kind = True, "alert"
         elif was_alerting and cfg.get("notify_recovery", True):
             need_push, kind = True, "recovery"
@@ -342,7 +348,9 @@ def check(cfg, state, push=True, lock=None):
         # 真要看趋势应该看 state 里的 checked_at，不是翻日志。
         logger.warning("EasyNVR %s：%s（%s）",
                        LEVEL_LABEL.get(jd["level"]), jd.get("reason"),
-                       "手动巡检，不推送" if not push else "按静默策略暂不重复推送")
+                       "手动巡检，不推送" if not push
+                       else "按巡检重复提醒间隔（%s 小时）暂不重推"
+                            % (cfg.get("nvr_alert_repeat_hours") or 0))
 
     return {"ok": True, "probe": pr, "judge": jd, "event": kind,
             "text": text, "pushed": pushed}

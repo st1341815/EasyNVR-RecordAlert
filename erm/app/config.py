@@ -52,6 +52,10 @@ DEFAULT_CONFIG = {
     "nvr_base_url": "",                # 如 http://192.168.11.6:10000（只保留 scheme://host:port）
     "nvr_health_interval": 300,        # 秒，>=60
     "nvr_expire_warn_days": 7,         # 授权剩余 ≤ N 天开始提醒，0 = 不提醒
+    # 源端巡检同等级的重复提醒间隔（小时，v1.4.3）。0 = 只提醒一次，恢复后重置。
+    # 之前它套用通道告警的 alert_silence_minutes（默认 120 分钟）—— 授权过期会
+    # 持续好几天，结果是每 4 小时一条、一天 6 条，谁都受不了。
+    "nvr_alert_repeat_hours": 24,
     # 扫描与告警
     "scan_interval": 300,              # 秒，>=30
     "alert_threshold_minutes": 60,     # 分钟，>=1
@@ -371,6 +375,9 @@ def normalize(raw):
     cfg["nvr_base_url"] = url
     cfg["nvr_health_interval"] = as_int(cfg.get("nvr_health_interval"), 300, 60)
     cfg["nvr_expire_warn_days"] = as_int(cfg.get("nvr_expire_warn_days"), 7, 0, 365)
+    # v1.4.3：源端巡检自己的重复提醒节奏（小时）。旧配置没有这个键 → 默认 24 小时，
+    # 也就是「每 4 小时一条」变成「一天一条」；显式写 0 才是只提醒一次。
+    cfg["nvr_alert_repeat_hours"] = as_int(cfg.get("nvr_alert_repeat_hours"), 24, 0, 720)
     cfg["notify_recovery"] = as_bool(cfg.get("notify_recovery"), True)
     # 旧配置里没有这个键 → 默认开（升级后行为不变，不会突然停掉日报）
     cfg["daily_report_enabled"] = as_bool(cfg.get("daily_report_enabled"), True)

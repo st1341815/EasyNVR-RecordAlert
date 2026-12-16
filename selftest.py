@@ -1808,6 +1808,55 @@ def test_nvr_health():
     eq(st2["nvr_health"].get("alerting"), None, "巡检：手动巡检不写 alerting")
     eq(NH.check(cfg, st2, push=True)["event"], "alert", "巡检：手动看过后后台仍要正常推")
 
+    # ⑤.1 v1.4.3：巡检的重复节奏是自己的（小时），不再借用通道告警的静默间隔
+    # 起因：线上 alert_silence_minutes=240，授权过期后每 4 小时一条、一天 6 条，
+    # 5 天推了 31 条 —— 修好之前一直成立的状态，一天一条才合适。
+    eq(C.normalize(dict(base))["nvr_alert_repeat_hours"], 24,
+       "巡检：重复提醒默认 24 小时")
+    eq(C.normalize(dict(base, nvr_alert_repeat_hours=""))["nvr_alert_repeat_hours"], 24,
+       "巡检：重复提醒留空回落 24 小时")
+    eq(C.normalize(dict(base, nvr_alert_repeat_hours=0))["nvr_alert_repeat_hours"], 0,
+       "巡检：重复提醒 0 = 只提醒一次")
+    eq(C.normalize(dict(base, nvr_alert_repeat_hours=99999))["nvr_alert_repeat_hours"], 720,
+       "巡检：重复提醒上限 720 小时")
+    cfg3 = C.normalize(dict(base, nvr_alert_repeat_hours=24,
+                            alert_silence_minutes=240))
+    cfg0 = C.normalize(dict(base, nvr_alert_repeat_hours=0))
+    now = int(time.time())
+    NH.push_all = lambda cfg, text: [{"channel": "feishu", "ok": True, "detail": "ok"}]
+
+    # 授权过期：旧节奏 4 小时早就满了，但巡检节奏没到 → 不推；满 24 小时才重推
+    st_exp = {}
+    NH.probe = lambda cfg, timeout=5: pr({"status": "ok", "deadline": dl_past})
+    eq(NH.check(cfg3, st_exp, push=True)["event"], "alert", "巡检：过期首次要推")
+    st_exp["nvr_health"]["last_alert_time"] = now - 5 * 3600
+    eq(NH.check(cfg3, st_exp, push=True)["event"], "",
+       "巡检：过期 5 小时不重推（不跟随通道的 240 分钟静默）")
+    st_exp["nvr_health"]["last_alert_time"] = now - 25 * 3600
+    eq(NH.check(cfg3, st_exp, push=True)["event"], "alert",
+       "巡检：满 24 小时重推一次")
+
+    # 0 = 同等级只提醒一次，等恢复后重置
+    st_once = {}
+    eq(NH.check(cfg0, st_once, push=True)["event"], "alert", "巡检：repeat=0 首次要推")
+    st_once["nvr_health"]["last_alert_time"] = now - 100 * 3600
+    eq(NH.check(cfg0, st_once, push=True)["event"], "",
+       "巡检：repeat=0 之后不再重推")
+    NH.probe = lambda cfg, timeout=5: pr({"status": "ok", "version": "v7.7.423"})
+    eq(NH.check(cfg0, st_once, push=True)["event"], "recovery",
+       "巡检：repeat=0 恢复后仍补一条")
+    NH.probe = lambda cfg, timeout=5: pr({"status": "ok", "deadline": dl_past})
+    eq(NH.check(cfg0, st_once, push=True)["event"], "alert",
+       "巡检：恢复后再过期重新提醒")
+
+    # 授权临期不受 repeat 影响：固定每天一次
+    st_warn = {}
+    NH.probe = lambda cfg, timeout=5: pr({"status": "ok", "deadline": dl_soon})
+    eq(NH.check(cfg0, st_warn, push=True)["event"], "alert", "巡检：临期首次要推")
+    st_warn["nvr_health"]["last_alert_day"] = "2000-01-01"
+    eq(NH.check(cfg0, st_warn, push=True)["event"], "alert",
+       "巡检：临期即使 repeat=0 也每天重推一次")
+
     # ⑥ 开关关掉就完全不发请求
     called = []
     NH.probe = lambda cfg, timeout=5: (called.append(1), pr({}))[1]
@@ -1817,10 +1866,13 @@ def test_nvr_health():
     # ⑦ UI：字段与按钮都在，保存时带上这四个键
     html = open(os.path.join(APP, "www", "index.html"), encoding="utf-8").read()
     for el in ("nvr_health_enabled", "nvr_base_url", "nvr_health_interval",
-               "nvr_expire_warn_days", "btnHealth", "healthPill"):
+               "nvr_expire_warn_days", "nvr_alert_repeat_hours",
+               "btnHealth", "healthPill"):
         ok('id="%s"' % el in html, "UI：有 %s" % el)
     ok("nvr_health_enabled: $('nvr_health_enabled').checked" in html,
        "UI：保存时带上巡检开关")
+    ok("nvr_alert_repeat_hours: $('nvr_alert_repeat_hours').value" in html,
+       "UI：保存时带上巡检重复提醒间隔")
     ok("renderHealth(d.nvr_health)" in html, "UI：状态栏渲染巡检结果")
 
 

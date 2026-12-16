@@ -655,6 +655,11 @@
           <input type="number" id="nvr_expire_warn_days" min="0" max="365" style="max-width:150px">
           <div class="hint" style="margin:6px 0 0">0 = 不提醒临期，只在真的过期后告警</div>
         </div>
+        <div>
+          <label>同等级重复提醒（小时）</label>
+          <input type="number" id="nvr_alert_repeat_hours" min="0" max="720" style="max-width:150px">
+          <div class="hint" style="margin:6px 0 0">0 = 只提醒一次；授权临期固定每天一次</div>
+        </div>
       </div>
       <div class="row" style="margin-top:14px;align-items:center">
         <button type="button" id="btnHealth">立即巡检</button>
@@ -665,7 +670,8 @@
       <div class="notes">
         · 只读 <code>/health</code>，不碰录像、不改配置；5 秒超时。<br>
         · 判据顺序：连不上 → 服务自报 status 非 ok → 授权已过期 → 距到期 ≤ 上面的天数 → 正常。<br>
-        · 授权临期一天提醒一次；其它异常按「重复提醒间隔」重推，恢复时补一条「已恢复」。<br>
+        · 授权临期一天提醒一次；其它异常按「同等级重复提醒」重推（默认 24 小时，0 = 只提醒一次），恢复时补一条「已恢复」。<br>
+        · 巡检的重复节奏与通道告警的「告警静默间隔」互相独立，改一个不影响另一个。<br>
         · 这类告警<b>不受「告警推送计划」限制</b> —— 上游瞎了必须当场知道。<br>
         · 「立即巡检」只探不发：人就在页面上看着，不该顺手再推一条。
       </div>
@@ -1199,6 +1205,7 @@ function fillConfig(cfg){
   set('nvr_base_url', cfg.nvr_base_url);
   set('nvr_health_interval', cfg.nvr_health_interval == null ? 300 : cfg.nvr_health_interval);
   set('nvr_expire_warn_days', cfg.nvr_expire_warn_days == null ? 7 : cfg.nvr_expire_warn_days);
+  set('nvr_alert_repeat_hours', cfg.nvr_alert_repeat_hours == null ? 24 : cfg.nvr_alert_repeat_hours);
   $('nvr_health_enabled').checked = !!cfg.nvr_health_enabled;
   set('dingtalk_webhook', cfg.dingtalk_webhook);
   set('dingtalk_secret', cfg.dingtalk_secret);
@@ -1694,6 +1701,7 @@ $('btnSave').onclick = async () => {
     nvr_base_url: $('nvr_base_url').value.trim(),
     nvr_health_interval: $('nvr_health_interval').value || 300,
     nvr_expire_warn_days: $('nvr_expire_warn_days').value === '' ? 7 : $('nvr_expire_warn_days').value,
+    nvr_alert_repeat_hours: $('nvr_alert_repeat_hours').value === '' ? 24 : $('nvr_alert_repeat_hours').value,
     enabled_push_channels: ['dingtalk','feishu','wechat','email'].filter(k => $('ch_' + k).checked),
     notify_recovery: $('notify_recovery').checked,
     dingtalk_webhook: $('dingtalk_webhook').value.trim(),
@@ -1780,7 +1788,7 @@ let CHART_STACK = false;
    build.sh 会比对，不一致直接构建失败。真正的缓存绕过在服务端做（server.py 对
    未带 ?v= 的 HTML 入口回 302 到 ?v=<版本>），这里只留一个可查的锚点：
    悬停顶栏版本号能看到「UI 1.4.1」，排查时一眼分清「后端升级了没」和「界面换了没」。 */
-const UI_VER = '1.4.2';
+const UI_VER = '1.4.3';
 let LAST_STATS = null;
 const STAT_EMPTY = '<div class="empty">—</div>';
 

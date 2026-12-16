@@ -353,6 +353,7 @@ def nvr_health_summary(cfg, st=None):
     nh["base_url"] = cfg.get("nvr_base_url") or ""
     nh["interval"] = int(cfg.get("nvr_health_interval") or 300)
     nh["warn_days"] = int(cfg.get("nvr_expire_warn_days") or 0)
+    nh["repeat_hours"] = int(cfg.get("nvr_alert_repeat_hours") or 0)
     nh["checked_str"] = M.fmt_ts(cfg, nh.get("checked_at") or 0)
     dl = nh.get("deadline_ts") or 0
     nh["deadline_str"] = M.fmt_ts(cfg, dl) if dl else ""
